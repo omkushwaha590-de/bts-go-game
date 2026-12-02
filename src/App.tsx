@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookHeart, Plus, Radar, Volume2, VolumeX } from 'lucide-react';
+import { Bell, BookHeart, Flame, Plus, Radar, Volume2, VolumeX } from 'lucide-react';
 import { AddCharacterModal } from './components/AddCharacterModal';
 import { PhotocardBinder } from './components/PhotocardBinder';
 import { RadarView, type GpsStatus, type UserCoordinates } from './components/RadarView';
 import {
   BTS_MEMBERS,
   BTS_TEAMS,
+  CATCH_RADIUS_METERS,
   type BtsMember,
   type BtsTeam,
   type CaughtMap,
@@ -18,7 +19,31 @@ import {
   loadCustomCharacters,
   saveCustomCharacters,
 } from './utils/customStorage';
+import {
+  loadOrCreateDailySpawn,
+  loadStreak,
+  markDailySpawnCaught,
+  recordDailyCatchStreak,
+  type CatchStreakState,
+  type DailyMysterySpawn,
+} from './utils/dailySpawn';
 import { calculateDistanceMeters, offsetCoordinates } from './utils/geo';
+import {
+  getNotificationPermission,
+  registerNotificationServiceWorker,
+  requestNotificationPermission,
+  sendProximityNotification,
+  type NotificationPermissionState,
+} from './utils/notifications';
+import {
+  handleProximityFeedback,
+  unlockAudioContext,
+} from './utils/proximityFeedback';
+import {
+  disableScreenWakeLock,
+  enableScreenWakeLock,
+  isWakeLockSupported,
+} from './utils/wakeLock';
 
 type ActiveTab = 'radar' | 'cards';
 
@@ -26,6 +51,7 @@ const STORAGE_KEYS = {
   caught: 'army_radar_caught_v1',
   customCoords: 'army_radar_custom_coords_v1',
   friendshipNote: 'army_radar_friendship_note_v1',
+  pingEnabled: 'army_radar_ping_enabled_v1',
 } as const;
 
 const DEFAULT_FRIENDSHIP_NOTE = 'Borahae forever! Best ARMY adventure ever 💜';
@@ -61,6 +87,14 @@ export function App() {
   });
 
   const [muted, setMutedState] = useState<boolean>(() => isMuted());
+  const [pingEnabled, setPingEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.pingEnabled);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [demoMode, setDemoMode] = useState<boolean>(false);
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
 
@@ -69,9 +103,26 @@ export function App() {
   const [gpsError, setGpsError] = useState<string | null>(null);
   const hasAutoScatteredRef = useRef(false);
 
+  const [streak, setStreak] = useState<CatchStreakState>(() => loadStreak());
+  const [notificationPermission, setNotificationPermission] =
+    useState<NotificationPermissionState>(() => getNotificationPermission());
+  const [wakeLockEnabled, setWakeLockEnabled] = useState(false);
+  const wakeLockSupported = useMemo(() => isWakeLockSupported(), []);
+
+  useEffect(() => {
+    void registerNotificationServiceWorker();
+    return () => {
+      void disableScreenWakeLock();
+    };
+  }, []);
+
   const allMembers = useMemo(
     () => [...BTS_MEMBERS, ...customCharacters],
     [customCharacters]
+  );
+
+  const [dailySpawn, setDailySpawn] = useState<DailyMysterySpawn | null>(() =>
+    loadOrCreateDailySpawn([...BTS_MEMBERS, ...loadCustomCharacters()], null)
   );
 
   // Persist caught members
@@ -91,6 +142,15 @@ export function App() {
       // Ignore storage errors
     }
   }, [customCoords]);
+
+  // Persist ping toggle
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.pingEnabled, String(pingEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pingEnabled]);
 
   // Persist custom characters
   useEffect(() => {
@@ -140,7 +200,8 @@ export function App() {
     };
   }, []);
 
-  // Auto-scatter default members within 8m-48m on first GPS lock if they are > 250m away
+  // Auto-scatter default members within 8m-48m on first GPS lock if far away,
+  // and ensure daily spawn is placed near the user if they just got GPS
   useEffect(() => {
     if (!userLocation || hasAutoScatteredRef.current) return;
     hasAutoScatteredRef.current = true;
@@ -174,10 +235,100 @@ export function App() {
 
       return changed ? next : prev;
     });
-  }, [userLocation]);
+
+    setDailySpawn((prev) => {
+      if (!prev) return loadOrCreateDailySpawn(allMembers, userLocation);
+      const dist = calculateDistanceMeters(
+        userLocation.lat,
+        userLocation.lng,
+        prev.lat,
+        prev.lng
+      );
+      if (!prev.caught && dist > 250) {
+        const nearby = offsetCoordinates(
+          userLocation.lat,
+          userLocation.lng,
+          8 + Math.random() * 6,
+          Math.floor(Math.random() * 360)
+        );
+        const updated: DailyMysterySpawn = {
+          ...prev,
+          lat: nearby.lat,
+          lng: nearby.lng,
+        };
+        try {
+          localStorage.setItem(
+            'army_radar_daily_spawn_v1',
+            JSON.stringify(updated)
+          );
+        } catch {
+          // Ignore
+        }
+        return updated;
+      }
+      return prev;
+    });
+  }, [userLocation, allMembers]);
+
+  // Proximity sonar ping, smart haptics, and browser notifications
+  useEffect(() => {
+    if (!userLocation) return;
+
+    let closestUncaughtDist: number | null = null;
+    let closestInRangeMember: BtsMember | null = null;
+
+    for (const member of allMembers) {
+      if (caughtMap[member.id]) continue;
+      const override = customCoords[member.id];
+      const lat = override ? override.lat : member.lat;
+      const lng = override ? override.lng : member.lng;
+      const dist = calculateDistanceMeters(
+        userLocation.lat,
+        userLocation.lng,
+        lat,
+        lng
+      );
+
+      if (closestUncaughtDist === null || dist < closestUncaughtDist) {
+        closestUncaughtDist = dist;
+      }
+      if (dist <= CATCH_RADIUS_METERS && !closestInRangeMember) {
+        closestInRangeMember = member;
+      }
+    }
+
+    if (dailySpawn && !dailySpawn.caught) {
+      const dailyDist = calculateDistanceMeters(
+        userLocation.lat,
+        userLocation.lng,
+        dailySpawn.lat,
+        dailySpawn.lng
+      );
+      if (closestUncaughtDist === null || dailyDist < closestUncaughtDist) {
+        closestUncaughtDist = dailyDist;
+      }
+      if (dailyDist <= CATCH_RADIUS_METERS && !closestInRangeMember) {
+        closestInRangeMember =
+          allMembers.find((m) => m.id === dailySpawn.memberId) ?? null;
+      }
+    }
+
+    handleProximityFeedback(closestUncaughtDist, {
+      isMuted: muted,
+      pingEnabled,
+    });
+
+    if (closestInRangeMember) {
+      sendProximityNotification(
+        closestInRangeMember.stageName,
+        closestInRangeMember.id
+      );
+    }
+  }, [userLocation, allMembers, caughtMap, customCoords, dailySpawn, muted, pingEnabled]);
 
   const handleScatterNearby = () => {
     if (!userLocation) return;
+    unlockAudioContext();
     const distances = [8, 12, 17, 23, 30, 38, 46];
     setCustomCoords((prev) => {
       const next = { ...prev };
@@ -200,8 +351,13 @@ export function App() {
     [allMembers, caughtMap]
   );
 
-  const handleCatchMember = (memberId: MemberId): BtsTeam[] => {
-    if (caughtMap[memberId]) return [];
+  const commitCatchAndTeams = (memberId: MemberId): BtsTeam[] => {
+    const updatedStreak = recordDailyCatchStreak();
+    setStreak(updatedStreak);
+
+    if (caughtMap[memberId]) {
+      return [];
+    }
 
     const nextCaught: CaughtMap = {
       ...caughtMap,
@@ -209,7 +365,7 @@ export function App() {
     };
     setCaughtMap(nextCaught);
 
-    const newlyUnlocked = BTS_TEAMS.filter((team) => {
+    return BTS_TEAMS.filter((team) => {
       const wasAlreadyComplete = team.requiredIds.every((id) =>
         Boolean(caughtMap[id])
       );
@@ -222,8 +378,14 @@ export function App() {
         team.requiredIds.some((id) => id === memberId)
       );
     });
+  };
 
-    return newlyUnlocked;
+  const handleCatchDailySpawn = (memberId: MemberId): BtsTeam[] => {
+    const updated = markDailySpawnCaught();
+    if (updated) {
+      setDailySpawn(updated);
+    }
+    return commitCatchAndTeams(memberId);
   };
 
   const handleSetMemberSpot = (memberId: MemberId) => {
@@ -260,8 +422,30 @@ export function App() {
   };
 
   const handleToggleMute = () => {
+    unlockAudioContext();
     const nextMuted = toggleMute();
     setMutedState(nextMuted);
+  };
+
+  const handleTogglePing = () => {
+    unlockAudioContext();
+    setPingEnabled((prev) => !prev);
+  };
+
+  const handleRequestNotifications = async () => {
+    unlockAudioContext();
+    const result = await requestNotificationPermission();
+    setNotificationPermission(result);
+  };
+
+  const handleToggleWakeLock = async () => {
+    if (wakeLockEnabled) {
+      await disableScreenWakeLock();
+      setWakeLockEnabled(false);
+    } else {
+      const ok = await enableScreenWakeLock();
+      setWakeLockEnabled(ok);
+    }
   };
 
   const handleResetProgress = () => {
@@ -271,29 +455,47 @@ export function App() {
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-[#0d0618] text-white">
-      {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-[#9b51e0]/25 bg-[#0d0618]/90 px-4 py-3 backdrop-blur-md">
+      {/* Refined Top Header */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0d0618]/92 px-4 py-3 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="truncate bg-gradient-to-r from-white via-[#c084fc] to-[#f5c542] bg-clip-text text-lg font-extrabold tracking-tight text-transparent">
-              ARMY Radar: BTS Hunt
+            <h1 className="truncate text-base font-extrabold tracking-tight text-white">
+              ARMY Radar
             </h1>
-            <p className="text-[11px] text-purple-300/75">
-              AR Camera Hunt • 15m radius
-            </p>
+            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-purple-200/70">
+              <span>BTS Hunt</span>
+              <span>•</span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-[#f5c542]">
+                <Flame className="h-3 w-3" />
+                {streak.currentStreak} Day Streak
+              </span>
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {notificationPermission !== 'unsupported' &&
+              notificationPermission !== 'granted' && (
+                <button
+                  type="button"
+                  onClick={handleRequestNotifications}
+                  aria-label="Enable Alerts"
+                  title="Enable Alerts"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-[#f5c542]/40 bg-[#f5c542]/10 text-[#f5c542] transition hover:bg-[#f5c542]/20"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                </button>
+              )}
+
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#9b51e0]/50 bg-[#9b51e0]/20 px-2.5 py-1 text-xs font-bold text-purple-100 transition hover:bg-[#9b51e0]/35"
+              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-white/10"
             >
               <Plus className="h-3.5 w-3.5 text-[#f5c542]" />
               Add
             </button>
 
-            <span className="rounded-full border border-[#f5c542]/40 bg-[#1a0d2e] px-2.5 py-1 text-xs font-extrabold text-[#f5c542]">
+            <span className="rounded-full border border-[#f5c542]/35 bg-[#160b26] px-2.5 py-1 text-xs font-bold text-[#f5c542] tabular-nums">
               {caughtCount}/{allMembers.length}
             </span>
 
@@ -301,7 +503,7 @@ export function App() {
               type="button"
               onClick={handleToggleMute}
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[#9b51e0]/35 bg-[#1a0d2e] text-purple-100 transition hover:border-[#f5c542]/60"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-[#160b26] text-purple-100 transition hover:bg-white/10"
             >
               {muted ? (
                 <VolumeX className="h-4 w-4 text-rose-400" />
@@ -324,7 +526,16 @@ export function App() {
             gpsStatus={gpsStatus}
             gpsError={gpsError}
             demoMode={demoMode}
-            onCatchMember={handleCatchMember}
+            pingEnabled={pingEnabled}
+            wakeLockEnabled={wakeLockEnabled}
+            wakeLockSupported={wakeLockSupported}
+            notificationPermission={notificationPermission}
+            dailySpawn={dailySpawn}
+            onTogglePing={handleTogglePing}
+            onToggleWakeLock={handleToggleWakeLock}
+            onRequestNotifications={handleRequestNotifications}
+            onCatchMember={commitCatchAndTeams}
+            onCatchDailySpawn={handleCatchDailySpawn}
             onSetMemberSpot={handleSetMemberSpot}
             onScatterNearby={handleScatterNearby}
           />
@@ -344,11 +555,14 @@ export function App() {
         <div className="mt-4 flex items-center justify-center">
           <button
             type="button"
-            onClick={() => setDemoMode((prev) => !prev)}
+            onClick={() => {
+              unlockAudioContext();
+              setDemoMode((prev) => !prev);
+            }}
             className={`rounded-full border px-3.5 py-1.5 text-[11px] font-medium transition ${
               demoMode
-                ? 'border-[#f5c542]/60 bg-[#f5c542]/15 text-[#f5c542]'
-                : 'border-purple-500/20 bg-[#1a0d2e]/60 text-purple-300/70 hover:text-purple-100'
+                ? 'border-[#f5c542]/50 bg-[#f5c542]/15 text-[#f5c542]'
+                : 'border-white/10 bg-white/5 text-purple-300/70 hover:text-white'
             }`}
           >
             {demoMode ? '✓ Demo / Couch Mode: ON' : 'Demo / Couch Mode: OFF'}
@@ -359,7 +573,7 @@ export function App() {
       {/* Bottom Tab Bar */}
       <nav
         aria-label="Main navigation"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-[#9b51e0]/30 bg-[#120722]/95 px-6 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-md"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-white/10 bg-[#110720]/95 px-6 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-md"
       >
         <div className="grid grid-cols-2 gap-3">
           <button
@@ -367,8 +581,8 @@ export function App() {
             onClick={() => setActiveTab('radar')}
             className={`flex items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-bold transition ${
               activeTab === 'radar'
-                ? 'bg-[#9b51e0] text-white shadow-[0_0_16px_rgba(155,81,224,0.5)]'
-                : 'text-purple-300/75 hover:bg-[#1a0d2e]'
+                ? 'bg-[#9b51e0] text-white'
+                : 'text-purple-200/70 hover:bg-white/5'
             }`}
           >
             <Radar className="h-4 w-4" />
@@ -379,8 +593,8 @@ export function App() {
             onClick={() => setActiveTab('cards')}
             className={`flex items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-bold transition ${
               activeTab === 'cards'
-                ? 'bg-[#9b51e0] text-white shadow-[0_0_16px_rgba(155,81,224,0.5)]'
-                : 'text-purple-300/75 hover:bg-[#1a0d2e]'
+                ? 'bg-[#9b51e0] text-white'
+                : 'text-purple-200/70 hover:bg-white/5'
             }`}
           >
             <BookHeart className="h-4 w-4" />

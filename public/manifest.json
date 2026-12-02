@@ -1,0 +1,16 @@
+{
+  "name": "ARMY Radar: BTS Hunt",
+  "short_name": "ARMY Radar",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0618",
+  "theme_color": "#0d0618",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
