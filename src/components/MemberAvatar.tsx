@@ -57,7 +57,7 @@ export function MemberAvatar({
       src={member.photoPath}
       alt={member.stageName}
       onError={() => setHasError(true)}
-      className={`object-cover ${dimmed ? 'opacity-45 grayscale' : ''} ${className}`}
+      className={`object-cover object-top ${dimmed ? 'opacity-45 grayscale' : ''} ${className}`}
       loading="lazy"
     />
   );

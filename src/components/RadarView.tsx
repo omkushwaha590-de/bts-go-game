@@ -190,6 +190,7 @@ export function RadarView({
     member: BtsMember;
     isDaily: boolean;
     isGoldenFoil: boolean;
+    targetBearing: number;
   } | null>(null);
   const [justSetSpotId, setJustSetSpotId] = useState<MemberId | null>(null);
   const [countdown, setCountdown] = useState<string>(() => getTimeUntilMidnight());
@@ -466,13 +467,23 @@ export function RadarView({
                   !demoMode &&
                   (dailyDistance === null || dailyDistance > CATCH_RADIUS_METERS)
                 }
-                onClick={() =>
+                onClick={() => {
+                  const bearing =
+                    userLocation !== null
+                      ? calculateBearingDegrees(
+                          userLocation.lat,
+                          userLocation.lng,
+                          dailySpawn.lat,
+                          dailySpawn.lng
+                        )
+                      : Math.floor(Math.random() * 360);
                   setEncounterTarget({
                     member: dailyMember,
                     isDaily: true,
                     isGoldenFoil: dailySpawn.isGoldenFoil,
-                  })
-                }
+                    targetBearing: bearing,
+                  });
+                }}
                 className="shrink-0 rounded-xl bg-[#f5c542] px-3.5 py-2 text-xs font-extrabold text-[#0d0618] transition hover:brightness-105 active:scale-95 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-purple-300/50"
               >
                 AR Catch
@@ -673,13 +684,26 @@ export function RadarView({
                         <button
                           type="button"
                           disabled={!canEncounter}
-                          onClick={() =>
+                          onClick={() => {
+                            const override = customCoords[member.id];
+                            const targetLat = override ? override.lat : member.lat;
+                            const targetLng = override ? override.lng : member.lng;
+                            const bearing =
+                              userLocation !== null && !demoMode
+                                ? calculateBearingDegrees(
+                                    userLocation.lat,
+                                    userLocation.lng,
+                                    targetLat,
+                                    targetLng
+                                  )
+                                : Math.floor(Math.random() * 360);
                             setEncounterTarget({
                               member,
                               isDaily: false,
                               isGoldenFoil: false,
-                            })
-                          }
+                              targetBearing: bearing,
+                            });
+                          }}
                           className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                             canEncounter
                               ? 'bg-[#9b51e0] text-white shadow-md hover:brightness-110 active:scale-95'
@@ -721,6 +745,7 @@ export function RadarView({
       {encounterTarget && (
         <CameraCatchModal
           member={encounterTarget.member}
+          targetBearing={encounterTarget.targetBearing}
           isGoldenFoil={encounterTarget.isGoldenFoil}
           onCatchComplete={(memberId) =>
             encounterTarget.isDaily
