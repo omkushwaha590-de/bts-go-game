@@ -1,9 +1,19 @@
 import type { BtsMember } from '../data/btsData';
+import { getMedia } from './mediaStore';
 
 const CUSTOM_CHARS_STORAGE_KEY = 'army_radar_custom_characters_v1';
+const MEDIA_OVERRIDES_STORAGE_KEY = 'army_radar_media_overrides_v2';
 const IDB_NAME = 'army_radar_media_db';
 const IDB_STORE = 'audio_blobs';
 const IDB_VERSION = 1;
+
+export interface CharacterMediaOverride {
+  extraPhotoKeys: string[];
+  customAudioUrl?: string;
+  customSongTitle?: string;
+}
+
+export type CharacterMediaMap = Record<string, CharacterMediaOverride | undefined>;
 
 export function loadCustomCharacters(): BtsMember[] {
   try {
@@ -22,6 +32,54 @@ export function saveCustomCharacters(characters: BtsMember[]): void {
   } catch {
     // Ignore quota errors
   }
+}
+
+export function loadMediaOverrides(): CharacterMediaMap {
+  try {
+    const raw = localStorage.getItem(MEDIA_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as CharacterMediaMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveMediaOverrides(overrides: CharacterMediaMap): void {
+  try {
+    localStorage.setItem(MEDIA_OVERRIDES_STORAGE_KEY, JSON.stringify(overrides));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function getMemberPhotoCount(
+  member: BtsMember,
+  overrides: CharacterMediaMap
+): number {
+  const extraCount = overrides[member.id]?.extraPhotoKeys?.length ?? 0;
+  return (member.photoPath ? 1 : 0) + extraCount;
+}
+
+export async function resolveMemberPhotoPool(
+  member: BtsMember,
+  overrides: CharacterMediaMap
+): Promise<string[]> {
+  const keys = overrides[member.id]?.extraPhotoKeys ?? [];
+  const resolvedExtras = await Promise.all(
+    keys.map((key) => getMedia<string>(key))
+  );
+  return [
+    member.photoPath,
+    ...resolvedExtras.filter((v): v is string => typeof v === 'string' && v.length > 0),
+  ].filter(Boolean);
+}
+
+export function getMemberAudioPath(
+  member: BtsMember,
+  overrides: CharacterMediaMap
+): string {
+  return overrides[member.id]?.customAudioUrl || member.audioPath;
 }
 
 function openMediaDb(): Promise<IDBDatabase> {
@@ -109,12 +167,12 @@ export function fileToDataUrl(file: File): Promise<string> {
 
 /**
  * Resizes and compresses an uploaded image file via an offscreen HTML5 canvas
- * (max width 400px, JPEG quality 0.8) so it fits cleanly in localStorage.
+ * (max width 450px, JPEG quality 0.82) so it fits cleanly in localStorage.
  */
 export function compressImageToDataUrl(
   file: File,
-  maxWidth = 400,
-  quality = 0.8
+  maxWidth = 450,
+  quality = 0.82
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);

@@ -3,6 +3,7 @@ import type { BtsMember } from '../data/btsData';
 
 interface MemberAvatarProps {
   member: BtsMember;
+  srcOverride?: string;
   className?: string;
   size?: 'sm' | 'md' | 'lg' | 'card';
   dimmed?: boolean;
@@ -23,11 +24,13 @@ function getInitials(stageName: string): string {
 
 export function MemberAvatar({
   member,
+  srcOverride,
   className = '',
   size = 'md',
   dimmed = false,
 }: MemberAvatarProps) {
   const [hasError, setHasError] = useState(false);
+  const resolvedSrc = srcOverride || member.photoPath;
 
   const textSizeClass =
     size === 'sm'
@@ -38,7 +41,7 @@ export function MemberAvatar({
           ? 'text-4xl'
           : 'text-base';
 
-  if (hasError || !member.photoPath) {
+  if (hasError || !resolvedSrc) {
     return (
       <div
         className={`flex items-center justify-center font-bold tracking-wider text-white select-none ${textSizeClass} ${dimmed ? 'opacity-45 grayscale' : ''} ${className}`}
@@ -54,7 +57,7 @@ export function MemberAvatar({
 
   return (
     <img
-      src={member.photoPath}
+      src={resolvedSrc}
       alt={member.stageName}
       onError={() => setHasError(true)}
       className={`object-cover object-top ${dimmed ? 'opacity-45 grayscale' : ''} ${className}`}

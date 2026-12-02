@@ -7,6 +7,7 @@ import {
   Compass,
   MapPin,
   Navigation,
+  Pencil,
   Radio,
   Sparkles,
   Sun,
@@ -21,6 +22,12 @@ import type {
   MemberId,
 } from '../data/btsData';
 import { CATCH_RADIUS_METERS } from '../data/btsData';
+import { unlockAudio } from '../utils/audioPlayer';
+import {
+  getMemberAudioPath,
+  resolveMemberPhotoPool,
+  type CharacterMediaMap,
+} from '../utils/customStorage';
 import {
   getTimeUntilMidnight,
   type DailyMysterySpawn,
@@ -48,6 +55,7 @@ interface RadarViewProps {
   members: BtsMember[];
   caughtMap: CaughtMap;
   customCoords: CustomCoordsMap;
+  mediaOverrides: CharacterMediaMap;
   userLocation: UserCoordinates | null;
   gpsStatus: GpsStatus;
   gpsError: string | null;
@@ -62,6 +70,7 @@ interface RadarViewProps {
   onRequestNotifications: () => void;
   onCatchMember: (memberId: MemberId) => BtsTeam[];
   onCatchDailySpawn: (memberId: MemberId) => BtsTeam[];
+  onEditCharacterMedia: (member: BtsMember) => void;
   onSetMemberSpot: (memberId: MemberId) => void;
   onScatterNearby: () => void;
 }
@@ -169,6 +178,7 @@ export function RadarView({
   members,
   caughtMap,
   customCoords,
+  mediaOverrides,
   userLocation,
   gpsStatus,
   gpsError,
@@ -183,17 +193,43 @@ export function RadarView({
   onRequestNotifications,
   onCatchMember,
   onCatchDailySpawn,
+  onEditCharacterMedia,
   onSetMemberSpot,
   onScatterNearby,
 }: RadarViewProps) {
   const [encounterTarget, setEncounterTarget] = useState<{
     member: BtsMember;
+    photoPool: string[];
     isDaily: boolean;
     isGoldenFoil: boolean;
     targetBearing: number;
   } | null>(null);
   const [justSetSpotId, setJustSetSpotId] = useState<MemberId | null>(null);
   const [countdown, setCountdown] = useState<string>(() => getTimeUntilMidnight());
+
+  const handleStartEncounter = async (
+    member: BtsMember,
+    options: { isDaily: boolean; isGoldenFoil: boolean; targetBearing: number }
+  ) => {
+    // Unlock audio & iOS compass permission directly inside user tap
+    unlockAudio();
+    const DOE =
+      typeof DeviceOrientationEvent !== 'undefined'
+        ? (DeviceOrientationEvent as unknown as {
+            requestPermission?: () => Promise<string>;
+          })
+        : null;
+    if (typeof DOE?.requestPermission === 'function') {
+      void DOE.requestPermission().catch(() => {});
+    }
+
+    const pool = await resolveMemberPhotoPool(member, mediaOverrides);
+    setEncounterTarget({
+      member,
+      photoPool: pool,
+      ...options,
+    });
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -312,13 +348,18 @@ export function RadarView({
             />
             <span className="truncate text-xs font-medium text-purple-100">
               {gpsStatus === 'active' && userLocation
-                ? `GPS Locked (±${Math.round(userLocation.accuracy ?? 0)}m)`
+                ? 'GPS Locked'
                 : gpsStatus === 'loading'
                   ? 'Acquiring GPS signal...'
                   : gpsStatus === 'unsupported'
                     ? 'Geolocation unsupported'
                     : gpsError || 'GPS permission denied'}
             </span>
+            {gpsStatus === 'active' && userLocation && (
+              <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 tabular-nums">
+                GPS ±{Math.round(userLocation.accuracy ?? 0)}m
+              </span>
+            )}
           </div>
 
           {demoMode && (
@@ -468,17 +509,8 @@ export function RadarView({
                   (dailyDistance === null || dailyDistance > CATCH_RADIUS_METERS)
                 }
                 onClick={() => {
-                  const bearing =
-                    userLocation !== null
-                      ? calculateBearingDegrees(
-                          userLocation.lat,
-                          userLocation.lng,
-                          dailySpawn.lat,
-                          dailySpawn.lng
-                        )
-                      : Math.floor(Math.random() * 360);
-                  setEncounterTarget({
-                    member: dailyMember,
+                  const bearing = Math.floor(Math.random() * 360);
+                  void handleStartEncounter(dailyMember, {
                     isDaily: true,
                     isGoldenFoil: dailySpawn.isGoldenFoil,
                     targetBearing: bearing,
@@ -671,7 +703,17 @@ export function RadarView({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onEditCharacterMedia(member)}
+                        aria-label={`Edit ${member.stageName} photos and song`}
+                        title="Edit Photos / Song"
+                        className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-purple-200 transition hover:bg-white/15"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+
                       {showProgressRing && distanceMeters !== null && (
                         <DistanceProgressRing distanceMeters={distanceMeters} />
                       )}
@@ -685,20 +727,19 @@ export function RadarView({
                           type="button"
                           disabled={!canEncounter}
                           onClick={() => {
-                            const override = customCoords[member.id];
-                            const targetLat = override ? override.lat : member.lat;
-                            const targetLng = override ? override.lng : member.lng;
                             const bearing =
-                              userLocation !== null && !demoMode
-                                ? calculateBearingDegrees(
+                              demoMode ||
+                              userLocation === null ||
+                              (distanceMeters !== null &&
+                                distanceMeters <= CATCH_RADIUS_METERS)
+                                ? Math.floor(Math.random() * 360)
+                                : calculateBearingDegrees(
                                     userLocation.lat,
                                     userLocation.lng,
-                                    targetLat,
-                                    targetLng
-                                  )
-                                : Math.floor(Math.random() * 360);
-                            setEncounterTarget({
-                              member,
+                                    customCoords[member.id]?.lat ?? member.lat,
+                                    customCoords[member.id]?.lng ?? member.lng
+                                  );
+                            void handleStartEncounter(member, {
                               isDaily: false,
                               isGoldenFoil: false,
                               targetBearing: bearing,
@@ -745,6 +786,8 @@ export function RadarView({
       {encounterTarget && (
         <CameraCatchModal
           member={encounterTarget.member}
+          photoPool={encounterTarget.photoPool}
+          audioOverride={getMemberAudioPath(encounterTarget.member, mediaOverrides)}
           targetBearing={encounterTarget.targetBearing}
           isGoldenFoil={encounterTarget.isGoldenFoil}
           onCatchComplete={(memberId) =>

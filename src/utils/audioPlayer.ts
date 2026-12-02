@@ -1,8 +1,11 @@
 import { getAudioBlobFromIdb } from './customStorage';
+import { getMedia } from './mediaStore';
+import { unlockAudioContext } from './proximityFeedback';
 
 const MUTE_STORAGE_KEY = 'army_radar_muted';
 const MAX_CLIP_DURATION_MS = 6000;
 const IDB_AUDIO_PREFIX = 'idb:';
+const MEDIA_STORE_PREFIX = 'media:';
 
 let currentAudio: HTMLAudioElement | null = null;
 let currentObjectUrl: string | null = null;
@@ -39,6 +42,14 @@ export function toggleMute(): boolean {
   const next = !mutedState;
   setMuted(next);
   return next;
+}
+
+/**
+ * Unlocks Web Audio & HTML5 Audio playback inside a user tap handler
+ * for iOS Safari and mobile Chrome.
+ */
+export function unlockAudio(): void {
+  unlockAudioContext();
 }
 
 export function stopAudio(): void {
@@ -90,6 +101,18 @@ export async function playClip(src: string): Promise<void> {
       }
       resolvedSrc = URL.createObjectURL(blob);
       currentObjectUrl = resolvedSrc;
+    } else if (src.startsWith(MEDIA_STORE_PREFIX)) {
+      const key = src.slice(MEDIA_STORE_PREFIX.length);
+      const stored = await getMedia<Blob | string>(key);
+      if (!stored || token !== activePlaybackToken || mutedState) {
+        return;
+      }
+      if (stored instanceof Blob) {
+        resolvedSrc = URL.createObjectURL(stored);
+        currentObjectUrl = resolvedSrc;
+      } else {
+        resolvedSrc = stored;
+      }
     }
 
     const audio = new Audio(resolvedSrc);

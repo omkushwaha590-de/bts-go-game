@@ -16,12 +16,13 @@ import {
 } from 'lucide-react';
 import type { BtsMember, BtsTeam, MemberId } from '../data/btsData';
 import { isMuted, playClip, stopAudio } from '../utils/audioPlayer';
-import { generatePixelSprite } from '../utils/pixelSprite';
 import { playShutterSound, unlockAudioContext } from '../utils/proximityFeedback';
 import { MemberAvatar } from './MemberAvatar';
 
 interface CameraCatchModalProps {
   member: BtsMember;
+  photoPool?: string[];
+  audioOverride?: string;
   targetBearing?: number;
   isGoldenFoil?: boolean;
   onCatchComplete: (memberId: MemberId) => BtsTeam[];
@@ -45,6 +46,25 @@ function normalizeDegrees(deg: number): number {
 
 function computeDeltaAngle(targetDeg: number, currentDeg: number): number {
   return ((targetDeg - currentDeg + 540) % 360) - 180;
+}
+
+function getRelativeDirectionLabel(deltaAngle: number): {
+  zone: string;
+  heatColor: string;
+} {
+  const abs = Math.abs(deltaAngle);
+  if (abs <= 25) return { zone: 'Front • Locked', heatColor: '#f5c542' };
+  if (abs >= 135) return { zone: 'Behind You', heatColor: '#6366f1' };
+  if (deltaAngle < 0) {
+    return {
+      zone: abs <= 65 ? 'Front-Left' : 'To Your Left',
+      heatColor: abs <= 65 ? '#ec4899' : '#9b51e0',
+    };
+  }
+  return {
+    zone: abs <= 65 ? 'Front-Right' : 'To Your Right',
+    heatColor: abs <= 65 ? '#ec4899' : '#9b51e0',
+  };
 }
 
 function formatSouvenirDate(date = new Date()): string {
@@ -98,6 +118,8 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 
 export function CameraCatchModal({
   member,
+  photoPool,
+  audioOverride,
   targetBearing: propTargetBearing,
   isGoldenFoil = false,
   onCatchComplete,
@@ -110,12 +132,23 @@ export function CameraCatchModal({
   const throwTimerRef = useRef<number | null>(null);
   const missTimerRef = useRef<number | null>(null);
 
+  // Randomize 360° spawn bearing if not explicitly provided
   const targetBearing = useMemo(
     () => propTargetBearing ?? Math.floor(Math.random() * 360),
     [propTargetBearing]
   );
 
-  const [pixelSpriteUrl, setPixelSpriteUrl] = useState<string>(member.photoPath);
+  // Randomly pick 1 photo from the character's photos[] pool per encounter
+  const selectedPhotoPath = useMemo(() => {
+    const pool = (photoPool && photoPool.length > 0 ? photoPool : [member.photoPath]).filter(
+      Boolean
+    );
+    if (pool.length === 0) return '';
+    return pool[Math.floor(Math.random() * pool.length)];
+  }, [photoPool, member.photoPath]);
+
+  const activeAudioPath = audioOverride || member.audioPath;
+
   const [compassHeading, setCompassHeading] = useState<number | null>(null);
   const [manualPanOffsetDeg, setManualPanOffsetDeg] = useState<number>(0);
   const [compassNeedsPermission, setCompassNeedsPermission] = useState<boolean>(
@@ -138,29 +171,12 @@ export function CameraCatchModal({
   const [isCapturing, setIsCapturing] = useState(false);
   const [rewardCardFlipped, setRewardCardFlipped] = useState(false);
 
-  // Convert character portrait into a 16-bit pixel sprite on open
-  useEffect(() => {
-    let active = true;
-    if (!member.photoPath) {
-      setPixelSpriteUrl('');
-      return;
-    }
-    void generatePixelSprite(member.photoPath).then((spriteUrl) => {
-      if (active) {
-        setPixelSpriteUrl(spriteUrl);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [member.photoPath]);
-
-  // When no magnetometer is present, start at targetBearing (deltaAngle = 0°)
-  // so the pixel character is immediately visible in the AR camera!
+  // Effective heading: live compass + manual pan, or 0° base + manual pan
+  // so random targetBearing (0..359°) places the character all around 360°.
   const effectiveHeading = useMemo(() => {
-    const base = compassHeading ?? targetBearing;
+    const base = compassHeading ?? 0;
     return normalizeDegrees(base + manualPanOffsetDeg);
-  }, [compassHeading, manualPanOffsetDeg, targetBearing]);
+  }, [compassHeading, manualPanOffsetDeg]);
 
   const deltaAngle = useMemo(
     () => computeDeltaAngle(targetBearing, effectiveHeading),
@@ -173,6 +189,7 @@ export function CameraCatchModal({
   const isTargetInFrame = Math.abs(deltaAngle) <= 28;
   const isTargetLocked = Math.abs(deltaAngle) <= 25;
   const offsetXPercent = (deltaAngle / 35) * 50;
+  const relDir = getRelativeDirectionLabel(deltaAngle);
 
   const stopCameraTracks = () => {
     if (streamRef.current) {
@@ -300,7 +317,7 @@ export function CameraCatchModal({
     if (dragStartXRef.current === null || phase !== 'aiming') return;
     const dx = e.clientX - dragStartXRef.current;
     dragStartXRef.current = e.clientX;
-    setManualPanOffsetDeg((prev) => prev - dx * 0.25);
+    setManualPanOffsetDeg((prev) => prev - dx * 0.35);
   };
 
   const handleViewportPointerUp = () => {
@@ -319,7 +336,7 @@ export function CameraCatchModal({
 
       if (!isHit) {
         setPhase('missed');
-        setMissToast('Missed! Keep them inside the target ring!');
+        setMissToast('Missed! Center the character in the reticle first!');
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
           try {
             navigator.vibrate?.(60);
@@ -336,19 +353,18 @@ export function CameraCatchModal({
         return;
       }
 
-      // HIT! Shrink pixel sprite into the ball, then reveal high-res photocard
       setPhase('catching');
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         try {
           navigator.vibrate?.([100, 50, 200]);
         } catch {
-          // Ignore
+          // Ignore vibration errors
         }
       }
 
       setShowFlash(true);
       window.setTimeout(() => setShowFlash(false), 500);
-      void playClip(member.audioPath);
+      void playClip(activeAudioPath);
 
       const newlyUnlocked = onCatchComplete(member.id);
       setUnlockedTeams(newlyUnlocked);
@@ -435,20 +451,20 @@ export function CameraCatchModal({
         ctx.fillRect(0, 0, vw, vh);
       }
 
-      // 2. Composite 150x200 16-bit Pixel-Art AR Sprite
-      const spriteW = 150;
-      const spriteH = 200;
-      const spriteX = (vw - spriteW) / 2 + (deltaAngle / 35) * (vw * 0.5);
-      const spriteY = vh * 0.25;
+      // 2. Composite Full-Resolution Holographic Portrait Card (160x215)
+      const cardW = 160;
+      const cardH = 215;
+      const cardX = (vw - cardW) / 2 + (deltaAngle / 35) * (vw * 0.5);
+      const cardY = vh * 0.24;
 
       // Ground shadow ellipse
       ctx.save();
       ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
       ctx.beginPath();
       ctx.ellipse(
-        spriteX + spriteW / 2,
-        spriteY + spriteH + 6,
-        46,
+        cardX + cardW / 2,
+        cardY + cardH + 14,
+        52,
         10,
         0,
         0,
@@ -457,51 +473,82 @@ export function CameraCatchModal({
       ctx.fill();
       ctx.restore();
 
-      const spriteImg = await loadImage(pixelSpriteUrl || member.photoPath);
-      if (spriteImg) {
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(spriteImg, spriteX, spriteY, spriteW, spriteH);
-        ctx.restore();
+      ctx.save();
+      ctx.shadowColor = isGoldenFoil ? '#f5c542' : '#9b51e0';
+      ctx.shadowBlur = 28;
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 16);
+      ctx.fillStyle = '#1a0d2e';
+      ctx.fill();
+      ctx.restore();
+
+      const portrait = await loadImage(selectedPhotoPath);
+      ctx.save();
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 16);
+      ctx.clip();
+
+      if (portrait) {
+        const imgRatio = portrait.width / portrait.height;
+        const boxRatio = cardW / cardH;
+        let dw = cardW;
+        let dh = cardH;
+        let dx = cardX;
+        const dy = cardY; // object-top framing
+        if (imgRatio > boxRatio) {
+          dw = cardH * imgRatio;
+          dx = cardX - (dw - cardW) / 2;
+        } else {
+          dh = cardW / imgRatio;
+        }
+        ctx.drawImage(portrait, dx, dy, dw, dh);
       } else {
-        ctx.save();
-        drawRoundedRect(ctx, spriteX + 15, spriteY + 20, 120, 160, 16);
-        ctx.fillStyle = member.accentColor || '#9b51e0';
-        ctx.fill();
+        const avatarGrad = ctx.createLinearGradient(
+          cardX,
+          cardY,
+          cardX + cardW,
+          cardY + cardH
+        );
+        avatarGrad.addColorStop(0, member.accentColor || '#9b51e0');
+        avatarGrad.addColorStop(1, '#1a0d2e');
+        ctx.fillStyle = avatarGrad;
+        ctx.fillRect(cardX, cardY, cardW, cardH);
+
         ctx.fillStyle = '#ffffff';
-        ctx.font = '800 40px monospace';
+        ctx.font = '800 44px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
           member.stageName.slice(0, 2).toUpperCase(),
-          spriteX + spriteW / 2,
-          spriteY + spriteH / 2
+          cardX + cardW / 2,
+          cardY + cardH / 2
         );
-        ctx.restore();
       }
+      ctx.restore();
 
-      // RPG Nameplate above sprite
-      const plateW = 176;
-      const plateH = 30;
-      const plateX = spriteX + (spriteW - plateW) / 2;
-      const plateY = spriteY - plateH - 10;
       ctx.save();
-      drawRoundedRect(ctx, plateX, plateY, plateW, plateH, 15);
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 16);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = isGoldenFoil ? '#f5c542' : '#c084fc';
+      ctx.stroke();
+      ctx.restore();
+
+      // Name pill beneath card
+      const pillW = Math.min(vw - 48, 190);
+      const pillH = 32;
+      const pillX = cardX + (cardW - pillW) / 2;
+      const pillY = cardY + cardH + 10;
+      ctx.save();
+      drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 16);
       ctx.fillStyle = 'rgba(13, 6, 24, 0.88)';
       ctx.fill();
       ctx.lineWidth = 1.5;
-      ctx.strokeStyle = isGoldenFoil ? '#f5c542' : '#9b51e0';
+      ctx.strokeStyle = isGoldenFoil ? '#f5c542' : 'rgba(155, 81, 224, 0.75)';
       ctx.stroke();
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = '700 12px monospace';
+      ctx.font = '700 13px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(
-        `${member.stageName.toUpperCase()}  LV.07`,
-        plateX + plateW / 2,
-        plateY + plateH / 2
-      );
+      ctx.fillText(member.stageName, pillX + pillW / 2, pillY + pillH / 2);
       ctx.restore();
 
       // 3. Bottom-right souvenir stamp badge
@@ -644,59 +691,77 @@ export function CameraCatchModal({
         <div className="animate-capture-flash pointer-events-none absolute inset-0 z-40 bg-white" />
       )}
 
-      {/* Top AR HUD Bar */}
-      <div className="relative z-20 flex items-center justify-between gap-2 px-4 pt-[max(1rem,env(safe-area-inset-top))]">
-        <div className="flex items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 backdrop-blur-md">
-            {cameraFallback ? (
-              <VideoOff className="h-3.5 w-3.5 text-[#f5c542]" />
-            ) : (
-              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+      {/* Top AR HUD Bar + 360° Radar Arc */}
+      <div className="relative z-20 px-4 pt-[max(1rem,env(safe-area-inset-top))]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 backdrop-blur-md">
+              {cameraFallback ? (
+                <VideoOff className="h-3.5 w-3.5 text-[#f5c542]" />
+              ) : (
+                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+              )}
+              <span className="text-[11px] font-semibold tracking-wide text-white">
+                {cameraFallback
+                  ? 'Cosmic AR'
+                  : facingMode === 'user'
+                    ? 'Selfie AR'
+                    : 'Live AR'}
+              </span>
+            </div>
+
+            {compassNeedsPermission && (
+              <button
+                type="button"
+                onClick={handleRequestCompass}
+                className="inline-flex items-center gap-1 rounded-full border border-[#f5c542]/50 bg-[#f5c542]/20 px-2.5 py-1.5 text-[11px] font-bold text-[#f5c542] backdrop-blur-md"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                Enable Compass 🧭
+              </button>
             )}
-            <span className="text-[11px] font-semibold tracking-wide text-white">
-              {cameraFallback
-                ? 'Cosmic AR'
-                : facingMode === 'user'
-                  ? 'Selfie AR'
-                  : 'Live AR'}
-            </span>
           </div>
 
-          {compassNeedsPermission && (
-            <button
-              type="button"
-              onClick={handleRequestCompass}
-              className="inline-flex items-center gap-1 rounded-full border border-[#f5c542]/50 bg-[#f5c542]/20 px-2.5 py-1.5 text-[11px] font-bold text-[#f5c542] backdrop-blur-md"
-            >
-              <Compass className="h-3.5 w-3.5" />
-              Enable Compass 🧭
-            </button>
-          )}
-        </div>
+          <div className="flex items-center gap-2">
+            {!cameraFallback && (
+              <button
+                type="button"
+                onClick={handleFlipCamera}
+                disabled={phase === 'throwing' || phase === 'catching'}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-md transition hover:bg-black/75 disabled:opacity-40"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-[#f5c542]" />
+                Flip
+              </button>
+            )}
 
-        <div className="flex items-center gap-2">
-          {!cameraFallback && (
             <button
               type="button"
-              onClick={handleFlipCamera}
+              onClick={handleClose}
               disabled={phase === 'throwing' || phase === 'catching'}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-md transition hover:bg-black/75 disabled:opacity-40"
+              aria-label="Close AR encounter"
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white backdrop-blur-md transition hover:bg-black/75 disabled:opacity-40"
             >
-              <RefreshCw className="h-3.5 w-3.5 text-[#f5c542]" />
-              Flip
+              <X className="h-4 w-4" />
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleClose}
-            disabled={phase === 'throwing' || phase === 'catching'}
-            aria-label="Close AR encounter"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white backdrop-blur-md transition hover:bg-black/75 disabled:opacity-40"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          </div>
         </div>
+
+        {/* 360° Hot/Cold Radar Arc Hint */}
+        {phase !== 'caught' && (
+          <div className="mt-2.5 flex justify-center">
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/60 px-3.5 py-1 text-[11px] font-semibold backdrop-blur-md">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: relDir.heatColor }}
+              />
+              <span className="text-white">{relDir.zone}</span>
+              <span className="text-purple-300/70 tabular-nums">
+                ({absDeltaDeg}°)
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Center Target Reticle (50% X, 42% Y) */}
@@ -706,7 +771,7 @@ export function CameraCatchModal({
           aria-hidden="true"
         >
           <div
-            className={`flex h-52 w-44 items-center justify-center rounded-full border-2 border-dashed transition-all duration-200 ${
+            className={`flex h-60 w-48 items-center justify-center rounded-3xl border-2 border-dashed transition-all duration-200 ${
               isTargetLocked
                 ? 'scale-105 border-[#f5c542] bg-[#f5c542]/10 shadow-[0_0_28px_rgba(245,197,66,0.4)]'
                 : isTargetInFrame
@@ -725,7 +790,7 @@ export function CameraCatchModal({
         </div>
       )}
 
-      {/* World-Space Positioned 16-bit Pixel-Art AR Character Sprite (150x200) */}
+      {/* World-Space Positioned Full-Res Holographic Portrait Card */}
       {phase !== 'caught' && (
         <div
           className="pointer-events-none absolute top-[42%] left-1/2 z-10 -translate-y-1/2 transition-transform duration-75 ease-out"
@@ -735,53 +800,41 @@ export function CameraCatchModal({
         >
           <div
             className={`flex flex-col items-center transition-all duration-300 ${
-              phase === 'catching' ? 'scale-0 opacity-0' : 'scale-100 opacity-100'
+              phase === 'catching'
+                ? 'scale-0 opacity-0'
+                : 'animate-ar-bob scale-100 opacity-100'
             }`}
           >
-            {/* Compact Floating RPG Nameplate + Catch Ring */}
+            {/* Glowing Rounded Holographic Character Card */}
             <div
-              className={`mb-2 flex items-center gap-2 rounded-full border px-3 py-1 shadow-lg backdrop-blur-md ${
+              className={`relative h-[215px] w-[160px] overflow-hidden rounded-2xl border-2 bg-[#1a0d2e] shadow-[0_14px_38px_rgba(155,81,224,0.65)] ${
                 isGoldenFoil
-                  ? 'border-[#f5c542] bg-[#160b26]/90'
-                  : 'border-[#9b51e0]/75 bg-[#0d0618]/85'
+                  ? 'border-[#f5c542]'
+                  : isTargetLocked
+                    ? 'border-[#f5c542]'
+                    : 'border-purple-400'
               }`}
             >
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              <span
-                id="ar-encounter-title"
-                className="font-mono text-xs font-extrabold tracking-wide text-white uppercase"
-              >
+              <MemberAvatar
+                member={member}
+                srcOverride={selectedPhotoPath}
+                size="card"
+                className="h-full w-full"
+              />
+            </div>
+
+            {/* Clean Name Pill Directly Beneath */}
+            <div className="mt-2.5 rounded-full border border-white/20 bg-[#0d0618]/90 px-3.5 py-1 text-center shadow-lg backdrop-blur-md">
+              <p id="ar-encounter-title" className="text-xs font-extrabold text-white">
                 {member.stageName}
-              </span>
-              <span className="font-mono text-[10px] font-bold text-[#f5c542]">
-                LV.07
-              </span>
+              </p>
+              <p className="text-[10px] font-semibold tracking-wider text-[#f5c542] uppercase">
+                {isGoldenFoil ? 'Golden Foil • Daily' : member.title}
+              </p>
             </div>
 
-            {/* 150px x 200px Transparent-Edge 16-bit Pixel Sprite (no card box) */}
-            <div className="animate-pixel-hop relative flex h-[200px] w-[150px] items-center justify-center">
-              {pixelSpriteUrl ? (
-                <img
-                  src={pixelSpriteUrl}
-                  alt={member.stageName}
-                  style={{ imageRendering: 'pixelated' }}
-                  className="h-full w-full object-contain drop-shadow-[0_6px_16px_rgba(155,81,224,0.55)]"
-                />
-              ) : (
-                <div
-                  className="flex h-36 w-28 items-center justify-center rounded-2xl border-2 border-[#160826] font-mono text-3xl font-black text-white shadow-xl"
-                  style={{
-                    backgroundColor: member.accentColor || '#9b51e0',
-                    imageRendering: 'pixelated',
-                  }}
-                >
-                  {member.stageName.slice(0, 2).toUpperCase()}
-                </div>
-              )}
-            </div>
-
-            {/* Subtle Translucent Ground Shadow Ellipse */}
-            <div className="-mt-1 h-4 w-24 rounded-full bg-black/50 blur-[3px]" />
+            {/* Ground Shadow Ellipse */}
+            <div className="mt-1.5 h-3.5 w-24 rounded-full bg-black/55 blur-[3px]" />
           </div>
         </div>
       )}
@@ -792,11 +845,11 @@ export function CameraCatchModal({
           {deltaAngle < -25 ? (
             <div className="pointer-events-none absolute top-[42%] left-3 z-20 flex -translate-y-1/2 animate-pulse items-center gap-1 rounded-full border border-[#f5c542]/60 bg-black/75 px-3 py-1.5 text-xs font-bold text-[#f5c542] shadow-lg backdrop-blur-md">
               <ChevronLeft className="h-4 w-4" />
-              <span>Turn Left</span>
+              <span>Turn Left {absDeltaDeg}°</span>
             </div>
           ) : (
             <div className="pointer-events-none absolute top-[42%] right-3 z-20 flex -translate-y-1/2 animate-pulse items-center gap-1 rounded-full border border-[#f5c542]/60 bg-black/75 px-3 py-1.5 text-xs font-bold text-[#f5c542] shadow-lg backdrop-blur-md">
-              <span>Turn Right</span>
+              <span>Turn Right {absDeltaDeg}°</span>
               <ChevronRight className="h-4 w-4" />
             </div>
           )}
@@ -805,7 +858,7 @@ export function CameraCatchModal({
 
       {/* Miss Toast */}
       {missToast && (
-        <div className="pointer-events-none absolute top-24 left-1/2 z-30 -translate-x-1/2 rounded-full border border-rose-400/50 bg-rose-950/90 px-4 py-1.5 text-xs font-bold text-rose-200 shadow-lg backdrop-blur-md">
+        <div className="pointer-events-none absolute top-28 left-1/2 z-30 -translate-x-1/2 rounded-full border border-rose-400/50 bg-rose-950/90 px-4 py-1.5 text-xs font-bold text-rose-200 shadow-lg backdrop-blur-md">
           {missToast}
         </div>
       )}
@@ -816,11 +869,13 @@ export function CameraCatchModal({
           <div className="mb-2 flex flex-col items-center gap-1">
             {isTargetLocked ? (
               <div className="rounded-full border border-[#f5c542]/60 bg-[#f5c542]/20 px-3.5 py-1 text-xs font-bold text-[#f5c542] backdrop-blur-md">
-                ✨ Target in Sight! Throw ARMY Bomb!
+                ✨ Target Found! Throw ARMY Bomb!
               </div>
             ) : !isTargetInFrame ? (
               <div className="rounded-full border border-white/15 bg-black/65 px-3.5 py-1 text-xs font-semibold text-purple-100 backdrop-blur-md">
-                Turn {turnDirection} {absDeltaDeg}° to spot {member.stageName}
+                {deltaAngle < 0
+                  ? `◀ Turn Left ${absDeltaDeg}° to spot ${member.stageName}`
+                  : `Turn Right ${absDeltaDeg}° ▶ to spot ${member.stageName}`}
               </div>
             ) : (
               <div className="rounded-full border border-purple-400/40 bg-black/65 px-3.5 py-1 text-xs font-semibold text-purple-100 backdrop-blur-md">
@@ -837,7 +892,7 @@ export function CameraCatchModal({
               ) : (
                 <>
                   <MoveHorizontal className="h-3 w-3 text-[#f5c542]" />
-                  <span>Aim camera at character • Drag view ↔️</span>
+                  <span>Turn {turnDirection} or drag view ↔️</span>
                 </>
               )}
             </div>
@@ -921,12 +976,11 @@ export function CameraCatchModal({
                   rewardCardFlipped ? 'rotate-y-180' : ''
                 }`}
               >
-                <div
-                  className={`backface-hidden holo-border absolute inset-0 rounded-2xl p-[2px] shadow-xl`}
-                >
+                <div className="backface-hidden holo-border absolute inset-0 rounded-2xl p-[2px] shadow-xl">
                   <div className="relative h-full w-full overflow-hidden rounded-[14px] bg-[#1a0d2e]">
                     <MemberAvatar
                       member={member}
+                      srcOverride={selectedPhotoPath}
                       size="lg"
                       className="h-full w-full"
                     />

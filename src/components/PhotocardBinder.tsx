@@ -1,15 +1,21 @@
 import { useEffect, useState } from 'react';
-import { Award, Lock, RotateCcw, Sparkles, Trash2, Trophy } from 'lucide-react';
+import { Award, Lock, Pencil, RotateCcw, Sparkles, Trash2, Trophy } from 'lucide-react';
 import type { BtsMember, BtsTeam, CaughtMap, MemberId } from '../data/btsData';
-import { generatePixelSprite } from '../utils/pixelSprite';
+import {
+  getMemberPhotoCount,
+  resolveMemberPhotoPool,
+  type CharacterMediaMap,
+} from '../utils/customStorage';
 import { MemberAvatar } from './MemberAvatar';
 
 interface PhotocardBinderProps {
   members: BtsMember[];
   teams: BtsTeam[];
   caughtMap: CaughtMap;
+  mediaOverrides: CharacterMediaMap;
   friendshipNote: string;
   onUpdateFriendshipNote: (note: string) => void;
+  onEditCharacterMedia: (member: BtsMember) => void;
   onDeleteCustomCharacter: (memberId: MemberId) => void;
   onResetProgress: () => void;
 }
@@ -18,42 +24,40 @@ export function PhotocardBinder({
   members,
   teams,
   caughtMap,
+  mediaOverrides,
   friendshipNote,
   onUpdateFriendshipNote,
+  onEditCharacterMedia,
   onDeleteCustomCharacter,
   onResetProgress,
 }: PhotocardBinderProps) {
   const [flippedIds, setFlippedIds] = useState<Record<string, boolean>>({});
   const [showResetConfirm, setShowResetConfirm] = useState(false);
-  const [pixelStamps, setPixelStamps] = useState<Record<string, string>>({});
+  const [randomPhotoByMember, setRandomPhotoByMember] = useState<
+    Record<string, string>
+  >({});
 
+  // Pick a random photo from each character's IndexedDB + default pool
   useEffect(() => {
     let active = true;
-    const caughtMembers = members.filter(
-      (m) => Boolean(caughtMap[m.id]) && Boolean(m.photoPath) && !pixelStamps[m.id]
-    );
-    if (caughtMembers.length === 0) return;
-
     void Promise.all(
-      caughtMembers.map(async (m) => ({
-        id: m.id,
-        url: await generatePixelSprite(m.photoPath),
-      }))
+      members.map(async (member) => {
+        const pool = await resolveMemberPhotoPool(member, mediaOverrides);
+        const chosen =
+          pool.length > 0
+            ? pool[Math.floor(Math.random() * pool.length)]
+            : member.photoPath;
+        return [member.id, chosen] as const;
+      })
     ).then((entries) => {
       if (!active) return;
-      setPixelStamps((prev) => {
-        const next = { ...prev };
-        for (const entry of entries) {
-          next[entry.id] = entry.url;
-        }
-        return next;
-      });
+      setRandomPhotoByMember(Object.fromEntries(entries));
     });
 
     return () => {
       active = false;
     };
-  }, [members, caughtMap, pixelStamps]);
+  }, [members, mediaOverrides]);
 
   const toggleFlip = (id: MemberId) => {
     setFlippedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -161,6 +165,7 @@ export function PhotocardBinder({
             const record = caughtMap[member.id];
             const isCaught = Boolean(record);
             const isFlipped = Boolean(flippedIds[member.id]);
+            const photoPoolCount = getMemberPhotoCount(member, mediaOverrides);
 
             if (!isCaught) {
               return (
@@ -168,6 +173,16 @@ export function PhotocardBinder({
                   key={member.id}
                   className="relative flex aspect-[3/4] flex-col items-center justify-center rounded-2xl border border-dashed border-[#9b51e0]/30 bg-[#140924] p-4 text-center"
                 >
+                  <button
+                    type="button"
+                    onClick={() => onEditCharacterMedia(member)}
+                    aria-label={`Edit ${member.stageName} photos and song`}
+                    title="Edit Photos / Song"
+                    className="absolute top-2.5 left-2.5 rounded-full bg-white/10 p-1.5 text-purple-200 transition hover:bg-[#9b51e0] hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+
                   {member.isCustom && (
                     <button
                       type="button"
@@ -194,6 +209,19 @@ export function PhotocardBinder({
 
             return (
               <div key={member.id} className="relative aspect-[3/4] w-full">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditCharacterMedia(member);
+                  }}
+                  aria-label={`Edit ${member.stageName} photos and song`}
+                  title="Edit Photos / Song"
+                  className="absolute top-2.5 left-2.5 z-20 rounded-full bg-black/65 p-1.5 text-purple-100 backdrop-blur-sm transition hover:bg-[#9b51e0]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+
                 {member.isCustom && (
                   <button
                     type="button"
@@ -224,18 +252,14 @@ export function PhotocardBinder({
                       <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[14px] bg-[#1a0d2e]">
                         <MemberAvatar
                           member={member}
+                          srcOverride={randomPhotoByMember[member.id]}
                           size="card"
                           className="h-full w-full flex-1"
                         />
-                        {pixelStamps[member.id] && (
-                          <div className="absolute top-2 left-2 h-8 w-8 overflow-hidden rounded-lg border border-white/25 bg-[#0d0618]/75 p-0.5 backdrop-blur-sm">
-                            <img
-                              src={pixelStamps[member.id]}
-                              alt=""
-                              style={{ imageRendering: 'pixelated' }}
-                              className="h-full w-full object-contain"
-                            />
-                          </div>
+                        {photoPoolCount > 1 && (
+                          <span className="absolute top-2.5 right-2.5 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-bold text-[#f5c542] backdrop-blur-sm">
+                            {photoPoolCount} photos
+                          </span>
                         )}
                         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0d0618] via-[#0d0618]/85 to-transparent px-3 pt-8 pb-2.5">
                           <p className="text-sm font-extrabold text-white">
@@ -255,7 +279,7 @@ export function PhotocardBinder({
 
                     {/* Back of Photocard */}
                     <div className="backface-hidden rotate-y-180 holo-border absolute inset-0 rounded-2xl p-[2px] shadow-[0_8px_24px_rgba(245,197,66,0.25)]">
-                      <div className="flex h-full w-full flex-col justify-between rounded-[14px] bg-gradient-to-b from-[#23113d] to-[#110620] p-3.5">
+                      <div className="flex h-full w-full flex-col justify-between rounded-[14px] bg-gradient-to-b from-[#23113d] to-[#110620] p-3.5 pt-10">
                         <div>
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-extrabold text-[#f5c542]">
@@ -327,7 +351,7 @@ export function PhotocardBinder({
           <div className="w-full max-w-xs rounded-2xl border border-rose-500/40 bg-[#1a0d2e] p-5 text-center shadow-2xl">
             <h3 className="text-base font-bold text-white">Reset Progress?</h3>
             <p className="mt-1.5 text-xs text-purple-200/80">
-              This will clear all caught members and unlocked team badges. Custom characters and GPS spots will be kept.
+              This will clear all caught members and unlocked team badges. Custom characters, photos, and GPS spots will be kept.
             </p>
             <div className="mt-4 flex gap-2.5">
               <button

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BookHeart, Flame, Plus, Radar, Volume2, VolumeX } from 'lucide-react';
 import { AddCharacterModal } from './components/AddCharacterModal';
+import { EditCharacterModal } from './components/EditCharacterModal';
 import { PhotocardBinder } from './components/PhotocardBinder';
 import { RadarView, type GpsStatus, type UserCoordinates } from './components/RadarView';
 import {
@@ -17,7 +18,11 @@ import { isMuted, stopAudio, toggleMute } from './utils/audioPlayer';
 import {
   deleteAudioBlobFromIdb,
   loadCustomCharacters,
+  loadMediaOverrides,
   saveCustomCharacters,
+  saveMediaOverrides,
+  type CharacterMediaMap,
+  type CharacterMediaOverride,
 } from './utils/customStorage';
 import {
   loadOrCreateDailySpawn,
@@ -76,6 +81,10 @@ export function App() {
   const [customCharacters, setCustomCharacters] = useState<BtsMember[]>(() =>
     loadCustomCharacters()
   );
+  const [mediaOverrides, setMediaOverrides] = useState<CharacterMediaMap>(() =>
+    loadMediaOverrides()
+  );
+  const [editingMember, setEditingMember] = useState<BtsMember | null>(null);
   const [friendshipNote, setFriendshipNote] = useState<string>(() => {
     try {
       return (
@@ -157,6 +166,11 @@ export function App() {
     saveCustomCharacters(customCharacters);
   }, [customCharacters]);
 
+  // Persist character media overrides (extra photos & custom songs)
+  useEffect(() => {
+    saveMediaOverrides(mediaOverrides);
+  }, [mediaOverrides]);
+
   // Persist friendship note
   useEffect(() => {
     try {
@@ -166,7 +180,7 @@ export function App() {
     }
   }, [friendshipNote]);
 
-  // Live GPS tracking
+  // Live GPS tracking with automatic indoor low-accuracy fallback on TIMEOUT
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       setGpsStatus('unsupported');
@@ -174,48 +188,64 @@ export function App() {
       return;
     }
 
-    const watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        const nextLat = position.coords.latitude;
-        const nextLng = position.coords.longitude;
-        const nextAcc = position.coords.accuracy;
+    let activeWatchId: number | null = null;
+    let usingFallback = false;
 
-        setUserLocation((prev) => {
-          if (prev) {
-            const movedMeters = calculateDistanceMeters(
-              prev.lat,
-              prev.lng,
-              nextLat,
-              nextLng
-            );
-            const prevAcc = prev.accuracy ?? 999;
-            // Ignore tiny <3m indoor GPS jitter unless accuracy improved noticeably
-            if (movedMeters < 3 && nextAcc >= prevAcc * 0.7) {
-              return prev;
-            }
-          }
-          return {
-            lat: nextLat,
-            lng: nextLng,
-            accuracy: nextAcc,
-          };
-        });
-        setGpsStatus('active');
-        setGpsError(null);
-      },
-      (error) => {
-        setGpsStatus('denied');
-        setGpsError(error.message || 'Unable to retrieve GPS location.');
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 5000,
-        timeout: 15000,
+    const startWatch = (highAccuracy: boolean) => {
+      if (activeWatchId !== null) {
+        navigator.geolocation.clearWatch(activeWatchId);
       }
-    );
+
+      activeWatchId = navigator.geolocation.watchPosition(
+        (position) => {
+          const nextLat = position.coords.latitude;
+          const nextLng = position.coords.longitude;
+          const nextAcc = position.coords.accuracy;
+
+          setUserLocation((prev) => {
+            if (prev) {
+              const movedMeters = calculateDistanceMeters(
+                prev.lat,
+                prev.lng,
+                nextLat,
+                nextLng
+              );
+              const prevAcc = prev.accuracy ?? 999;
+              if (movedMeters < 3 && nextAcc >= prevAcc * 0.7) {
+                return prev;
+              }
+            }
+            return {
+              lat: nextLat,
+              lng: nextLng,
+              accuracy: nextAcc,
+            };
+          });
+          setGpsStatus('active');
+          setGpsError(null);
+        },
+        (error) => {
+          // TIMEOUT (code 3) on high-accuracy -> fall back to indoor network/Wi-Fi GPS
+          if (error.code === 3 && highAccuracy && !usingFallback) {
+            usingFallback = true;
+            startWatch(false);
+            return;
+          }
+          setGpsStatus('denied');
+          setGpsError(error.message || 'Unable to retrieve GPS location.');
+        },
+        highAccuracy
+          ? { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+          : { enableHighAccuracy: false, maximumAge: 10000, timeout: 15000 }
+      );
+    };
+
+    startWatch(true);
 
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      if (activeWatchId !== null) {
+        navigator.geolocation.clearWatch(activeWatchId);
+      }
     };
   }, []);
 
@@ -438,6 +468,16 @@ export function App() {
     setCustomCharacters((prev) => [...prev, character]);
   };
 
+  const handleSaveMediaOverride = (
+    memberId: string,
+    next: CharacterMediaOverride
+  ) => {
+    setMediaOverrides((prev) => ({
+      ...prev,
+      [memberId]: next,
+    }));
+  };
+
   const handleDeleteCustomCharacter = (memberId: MemberId) => {
     const target = customCharacters.find((c) => c.id === memberId);
     if (target?.audioPath.startsWith('idb:')) {
@@ -489,7 +529,7 @@ export function App() {
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-[#0d0618] text-white">
+    <div className="relative mx-auto flex min-h-dvh max-w-[430px] flex-col overflow-x-hidden border-x border-purple-900/40 bg-[#0d0618] text-white shadow-2xl">
       {/* Refined Top Header */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0d0618]/92 px-4 py-3 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2">
@@ -557,6 +597,7 @@ export function App() {
             members={allMembers}
             caughtMap={caughtMap}
             customCoords={customCoords}
+            mediaOverrides={mediaOverrides}
             userLocation={userLocation}
             gpsStatus={gpsStatus}
             gpsError={gpsError}
@@ -571,6 +612,7 @@ export function App() {
             onRequestNotifications={handleRequestNotifications}
             onCatchMember={commitCatchAndTeams}
             onCatchDailySpawn={handleCatchDailySpawn}
+            onEditCharacterMedia={setEditingMember}
             onSetMemberSpot={handleSetMemberSpot}
             onScatterNearby={handleScatterNearby}
           />
@@ -579,8 +621,10 @@ export function App() {
             members={allMembers}
             teams={BTS_TEAMS}
             caughtMap={caughtMap}
+            mediaOverrides={mediaOverrides}
             friendshipNote={friendshipNote}
             onUpdateFriendshipNote={setFriendshipNote}
+            onEditCharacterMedia={setEditingMember}
             onDeleteCustomCharacter={handleDeleteCustomCharacter}
             onResetProgress={handleResetProgress}
           />
@@ -608,7 +652,7 @@ export function App() {
       {/* Bottom Tab Bar */}
       <nav
         aria-label="Main navigation"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-white/10 bg-[#110720]/95 px-6 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-md"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[430px] border-t border-white/10 bg-[#110720]/95 px-6 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-md"
       >
         <div className="grid grid-cols-2 gap-3">
           <button
@@ -644,6 +688,16 @@ export function App() {
           userLocation={userLocation}
           onSaveCharacter={handleSaveCustomCharacter}
           onClose={() => setShowAddModal(false)}
+        />
+      )}
+
+      {/* Edit Photos / Song Modal */}
+      {editingMember && (
+        <EditCharacterModal
+          member={editingMember}
+          override={mediaOverrides[editingMember.id]}
+          onSaveOverride={handleSaveMediaOverride}
+          onClose={() => setEditingMember(null)}
         />
       )}
     </div>
