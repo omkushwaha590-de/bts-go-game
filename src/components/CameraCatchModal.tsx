@@ -25,6 +25,8 @@ interface CameraCatchModalProps {
   audioOverride?: string;
   targetBearing?: number;
   isGoldenFoil?: boolean;
+  hasNextTarget?: boolean;
+  onNextTarget?: () => void;
   onCatchComplete: (memberId: MemberId) => BtsTeam[];
   onClose: () => void;
 }
@@ -122,6 +124,8 @@ export function CameraCatchModal({
   audioOverride,
   targetBearing: propTargetBearing,
   isGoldenFoil = false,
+  hasNextTarget = false,
+  onNextTarget,
   onCatchComplete,
   onClose,
 }: CameraCatchModalProps) {
@@ -198,47 +202,71 @@ export function CameraCatchModal({
     }
   };
 
+  // Reset encounter state whenever target member changes (continuous AR Hunt)
   useEffect(() => {
-    let cancelled = false;
+    setPhase('aiming');
+    setMissToast(null);
+    setRewardCardFlipped(false);
+    setUnlockedTeams([]);
+    setManualPanOffsetDeg(0);
+  }, [member.id, propTargetBearing]);
 
-    async function startCamera(mode: FacingMode) {
-      stopCameraTracks();
-      setCameraReady(false);
-      setCameraFallback(false);
+  const startCamera = async (mode: FacingMode, isCancelled: () => boolean) => {
+    stopCameraTracks();
+    setCameraReady(false);
+    setCameraFallback(false);
 
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia
-      ) {
-        if (!cancelled) setCameraFallback(true);
-        return;
-      }
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia
+    ) {
+      if (!isCancelled()) setCameraFallback(true);
+      return;
+    }
 
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: mode } },
+        audio: false,
+      });
+    } catch {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: mode },
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
           audio: false,
         });
-
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-        setCameraReady(true);
       } catch {
-        if (!cancelled) {
-          setCameraFallback(true);
-        }
+        stream = null;
       }
     }
 
-    void startCamera(facingMode);
+    if (!stream) {
+      if (!isCancelled()) setCameraFallback(true);
+      return;
+    }
+
+    if (isCancelled()) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    streamRef.current = stream;
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream;
+      try {
+        await videoRef.current.play();
+      } catch {
+        // Ignore autoplay promise rejections on muted inline video
+      }
+    }
+    setCameraReady(true);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void startCamera(facingMode, () => cancelled);
 
     return () => {
       cancelled = true;
@@ -723,6 +751,17 @@ export function CameraCatchModal({
           </div>
 
           <div className="flex items-center gap-2">
+            {cameraFallback && (
+              <button
+                type="button"
+                onClick={() => void startCamera(facingMode, () => false)}
+                className="inline-flex items-center gap-1 rounded-full border border-[#f5c542]/50 bg-[#f5c542]/20 px-2.5 py-1.5 text-[11px] font-bold text-[#f5c542] backdrop-blur-md"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Retry Camera
+              </button>
+            )}
+
             {!cameraFallback && (
               <button
                 type="button"
@@ -1025,18 +1064,31 @@ export function CameraCatchModal({
                 type="button"
                 onClick={handleTakeSnapshot}
                 disabled={isCapturing}
-                className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/5 px-4 py-3 text-xs font-bold text-white transition hover:bg-white/10"
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/5 px-3.5 py-3 text-xs font-bold text-white transition hover:bg-white/10"
               >
                 <Camera className="h-4 w-4 text-[#f5c542]" />
-                Take Photo
+                Photo
               </button>
-              <button
-                type="button"
-                onClick={handleClose}
-                className="flex-1 rounded-2xl bg-[#9b51e0] py-3 text-sm font-bold text-white transition hover:brightness-110 active:scale-95"
-              >
-                Collect & Continue
-              </button>
+              {hasNextTarget && onNextTarget ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAudio();
+                    onNextTarget();
+                  }}
+                  className="flex-1 rounded-2xl bg-gradient-to-r from-[#9b51e0] to-[#f5c542] py-3 text-sm font-extrabold text-white transition hover:brightness-110 active:scale-95"
+                >
+                  Hunt Next Target →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="flex-1 rounded-2xl bg-[#9b51e0] py-3 text-sm font-bold text-white transition hover:brightness-110 active:scale-95"
+                >
+                  Collect & Continue
+                </button>
+              )}
             </div>
           </div>
         </div>

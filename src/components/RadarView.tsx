@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
+  Camera,
   CheckCircle2,
   Clock,
   Compass,
@@ -719,9 +720,26 @@ export function RadarView({
                       )}
 
                       {isCaught ? (
-                        <span className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300">
-                          Caught ✓
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-semibold text-emerald-300">
+                            Caught ✓
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleStartEncounter(member, {
+                                isDaily: false,
+                                isGoldenFoil: false,
+                                targetBearing: Math.floor(Math.random() * 360),
+                              })
+                            }
+                            aria-label={`Open AR Camera with ${member.stageName}`}
+                            title="Open AR Camera"
+                            className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#9b51e0]/50 bg-[#9b51e0]/20 text-purple-100 transition hover:bg-[#9b51e0]/40"
+                          >
+                            <Camera className="h-3.5 w-3.5 text-[#f5c542]" />
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"

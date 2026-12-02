@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BookHeart, Flame, Plus, Radar, Volume2, VolumeX } from 'lucide-react';
+import { Bell, BookHeart, Camera, Flame, Plus, Radar, Volume2, VolumeX } from 'lucide-react';
 import { AddCharacterModal } from './components/AddCharacterModal';
+import { CameraCatchModal } from './components/CameraCatchModal';
 import { EditCharacterModal } from './components/EditCharacterModal';
 import { PhotocardBinder } from './components/PhotocardBinder';
 import { RadarView, type GpsStatus, type UserCoordinates } from './components/RadarView';
@@ -14,11 +15,13 @@ import {
   type CustomCoordsMap,
   type MemberId,
 } from './data/btsData';
-import { isMuted, stopAudio, toggleMute } from './utils/audioPlayer';
+import { isMuted, stopAudio, toggleMute, unlockAudio } from './utils/audioPlayer';
 import {
   deleteAudioBlobFromIdb,
+  getMemberAudioPath,
   loadCustomCharacters,
   loadMediaOverrides,
+  resolveMemberPhotoPool,
   saveCustomCharacters,
   saveMediaOverrides,
   type CharacterMediaMap,
@@ -106,6 +109,11 @@ export function App() {
   });
   const [demoMode, setDemoMode] = useState<boolean>(false);
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
+  const [arHuntSession, setArHuntSession] = useState<{
+    member: BtsMember;
+    photoPool: string[];
+    targetBearing: number;
+  } | null>(null);
 
   const [userLocation, setUserLocation] = useState<UserCoordinates | null>(null);
   const [gpsStatus, setGpsStatus] = useState<GpsStatus>('loading');
@@ -528,6 +536,63 @@ export function App() {
     setCaughtMap({});
   };
 
+  const launchArHuntForMember = async (member: BtsMember) => {
+    unlockAudio();
+    const DOE =
+      typeof DeviceOrientationEvent !== 'undefined'
+        ? (DeviceOrientationEvent as unknown as {
+            requestPermission?: () => Promise<string>;
+          })
+        : null;
+    if (typeof DOE?.requestPermission === 'function') {
+      void DOE.requestPermission().catch(() => {});
+    }
+
+    const pool = await resolveMemberPhotoPool(member, mediaOverrides);
+    setArHuntSession({
+      member,
+      photoPool: pool,
+      targetBearing: Math.floor(Math.random() * 360),
+    });
+  };
+
+  const handleOpenAlwaysOnArHunt = () => {
+    // Pick nearest uncaught character (or first member if all caught)
+    const uncaught = allMembers.filter((m) => !caughtMap[m.id]);
+    let target: BtsMember = uncaught[0] ?? allMembers[0];
+
+    if (uncaught.length > 0 && userLocation) {
+      let bestDist = Infinity;
+      for (const m of uncaught) {
+        const override = customCoords[m.id];
+        const dist = calculateDistanceMeters(
+          userLocation.lat,
+          userLocation.lng,
+          override ? override.lat : m.lat,
+          override ? override.lng : m.lng
+        );
+        if (dist < bestDist) {
+          bestDist = dist;
+          target = m;
+        }
+      }
+    }
+
+    if (target) {
+      void launchArHuntForMember(target);
+    }
+  };
+
+  const handleNextArTarget = () => {
+    const remaining = allMembers.filter(
+      (m) => !caughtMap[m.id] && m.id !== arHuntSession?.member.id
+    );
+    const nextMember = remaining[0] ?? allMembers[0];
+    if (nextMember) {
+      void launchArHuntForMember(nextMember);
+    }
+  };
+
   return (
     <div className="relative mx-auto flex min-h-dvh max-w-[430px] flex-col overflow-x-hidden border-x border-purple-900/40 bg-[#0d0618] text-white shadow-2xl">
       {/* Refined Top Header */}
@@ -649,16 +714,16 @@ export function App() {
         </div>
       </main>
 
-      {/* Bottom Tab Bar */}
+      {/* Bottom Tab Bar (Radar | AR Hunt | My Cards) */}
       <nav
         aria-label="Main navigation"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[430px] border-t border-white/10 bg-[#110720]/95 px-6 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-md"
+        className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[430px] border-t border-white/10 bg-[#110720]/95 px-4 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-md"
       >
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('radar')}
-            className={`flex items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-bold transition ${
+            className={`flex items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold transition ${
               activeTab === 'radar'
                 ? 'bg-[#9b51e0] text-white'
                 : 'text-purple-200/70 hover:bg-white/5'
@@ -667,17 +732,27 @@ export function App() {
             <Radar className="h-4 w-4" />
             Radar
           </button>
+
+          <button
+            type="button"
+            onClick={handleOpenAlwaysOnArHunt}
+            className="flex items-center justify-center gap-1.5 rounded-2xl border border-[#f5c542]/50 bg-gradient-to-r from-[#9b51e0]/35 to-[#f5c542]/25 py-2.5 text-xs font-extrabold text-[#f5c542] transition hover:brightness-110 active:scale-95"
+          >
+            <Camera className="h-4 w-4" />
+            AR Hunt
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('cards')}
-            className={`flex items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-bold transition ${
+            className={`flex items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold transition ${
               activeTab === 'cards'
                 ? 'bg-[#9b51e0] text-white'
                 : 'text-purple-200/70 hover:bg-white/5'
             }`}
           >
             <BookHeart className="h-4 w-4" />
-            My Cards ({caughtCount}/{allMembers.length})
+            Cards ({caughtCount}/{allMembers.length})
           </button>
         </div>
       </nav>
@@ -698,6 +773,22 @@ export function App() {
           override={mediaOverrides[editingMember.id]}
           onSaveOverride={handleSaveMediaOverride}
           onClose={() => setEditingMember(null)}
+        />
+      )}
+
+      {/* Always-Available AR Hunt Camera */}
+      {arHuntSession && (
+        <CameraCatchModal
+          member={arHuntSession.member}
+          photoPool={arHuntSession.photoPool}
+          audioOverride={getMemberAudioPath(arHuntSession.member, mediaOverrides)}
+          targetBearing={arHuntSession.targetBearing}
+          hasNextTarget={allMembers.some(
+            (m) => !caughtMap[m.id] && m.id !== arHuntSession.member.id
+          )}
+          onNextTarget={handleNextArTarget}
+          onCatchComplete={commitCatchAndTeams}
+          onClose={() => setArHuntSession(null)}
         />
       )}
     </div>
