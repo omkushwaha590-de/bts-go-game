@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Award, Lock, RotateCcw, Sparkles, Trash2, Trophy } from 'lucide-react';
 import type { BtsMember, BtsTeam, CaughtMap, MemberId } from '../data/btsData';
+import { generatePixelSprite } from '../utils/pixelSprite';
 import { MemberAvatar } from './MemberAvatar';
 
 interface PhotocardBinderProps {
@@ -24,6 +25,35 @@ export function PhotocardBinder({
 }: PhotocardBinderProps) {
   const [flippedIds, setFlippedIds] = useState<Record<string, boolean>>({});
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [pixelStamps, setPixelStamps] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    const caughtMembers = members.filter(
+      (m) => Boolean(caughtMap[m.id]) && Boolean(m.photoPath) && !pixelStamps[m.id]
+    );
+    if (caughtMembers.length === 0) return;
+
+    void Promise.all(
+      caughtMembers.map(async (m) => ({
+        id: m.id,
+        url: await generatePixelSprite(m.photoPath),
+      }))
+    ).then((entries) => {
+      if (!active) return;
+      setPixelStamps((prev) => {
+        const next = { ...prev };
+        for (const entry of entries) {
+          next[entry.id] = entry.url;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [members, caughtMap, pixelStamps]);
 
   const toggleFlip = (id: MemberId) => {
     setFlippedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -197,6 +227,16 @@ export function PhotocardBinder({
                           size="card"
                           className="h-full w-full flex-1"
                         />
+                        {pixelStamps[member.id] && (
+                          <div className="absolute top-2 left-2 h-8 w-8 overflow-hidden rounded-lg border border-white/25 bg-[#0d0618]/75 p-0.5 backdrop-blur-sm">
+                            <img
+                              src={pixelStamps[member.id]}
+                              alt=""
+                              style={{ imageRendering: 'pixelated' }}
+                              className="h-full w-full object-contain"
+                            />
+                          </div>
+                        )}
                         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0d0618] via-[#0d0618]/85 to-transparent px-3 pt-8 pb-2.5">
                           <p className="text-sm font-extrabold text-white">
                             {member.stageName}

@@ -101,7 +101,7 @@ export function App() {
   const [userLocation, setUserLocation] = useState<UserCoordinates | null>(null);
   const [gpsStatus, setGpsStatus] = useState<GpsStatus>('loading');
   const [gpsError, setGpsError] = useState<string | null>(null);
-  const hasAutoScatteredRef = useRef(false);
+  const lastScatterAnchorRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const [streak, setStreak] = useState<CatchStreakState>(() => loadStreak());
   const [notificationPermission, setNotificationPermission] =
@@ -176,10 +176,29 @@ export function App() {
 
     const watchId = navigator.geolocation.watchPosition(
       (position) => {
-        setUserLocation({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracy: position.coords.accuracy,
+        const nextLat = position.coords.latitude;
+        const nextLng = position.coords.longitude;
+        const nextAcc = position.coords.accuracy;
+
+        setUserLocation((prev) => {
+          if (prev) {
+            const movedMeters = calculateDistanceMeters(
+              prev.lat,
+              prev.lng,
+              nextLat,
+              nextLng
+            );
+            const prevAcc = prev.accuracy ?? 999;
+            // Ignore tiny <3m indoor GPS jitter unless accuracy improved noticeably
+            if (movedMeters < 3 && nextAcc >= prevAcc * 0.7) {
+              return prev;
+            }
+          }
+          return {
+            lat: nextLat,
+            lng: nextLng,
+            accuracy: nextAcc,
+          };
         });
         setGpsStatus('active');
         setGpsError(null);
@@ -200,18 +219,34 @@ export function App() {
     };
   }, []);
 
-  // Auto-scatter default members within 8m-48m on first GPS lock if far away,
-  // and ensure daily spawn is placed near the user if they just got GPS
+  // Auto-scatter default members within 5m-26m on first GPS lock, or re-anchor
+  // if coarse initial GPS jumped > 120m to a real GPS lock.
   useEffect(() => {
-    if (!userLocation || hasAutoScatteredRef.current) return;
-    hasAutoScatteredRef.current = true;
+    if (!userLocation) return;
 
-    const distances = [8, 13, 19, 25, 32, 40, 48];
+    const anchor = lastScatterAnchorRef.current;
+    const movedFarFromAnchor =
+      anchor !== null &&
+      calculateDistanceMeters(
+        anchor.lat,
+        anchor.lng,
+        userLocation.lat,
+        userLocation.lng
+      ) > 120;
+
+    if (anchor !== null && !movedFarFromAnchor) return;
+    lastScatterAnchorRef.current = {
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+    };
+
+    const distances = [5, 8, 11, 14, 18, 22, 26];
     setCustomCoords((prev) => {
       const next = { ...prev };
       let changed = false;
 
       BTS_MEMBERS.forEach((member, idx) => {
+        if (caughtMap[member.id]) return;
         const existing = prev[member.id];
         const currentLat = existing ? existing.lat : member.lat;
         const currentLng = existing ? existing.lng : member.lng;
@@ -222,7 +257,7 @@ export function App() {
           currentLng
         );
 
-        if (!existing && dist > 250) {
+        if ((!existing && dist > 120) || movedFarFromAnchor) {
           next[member.id] = offsetCoordinates(
             userLocation.lat,
             userLocation.lng,
@@ -244,11 +279,11 @@ export function App() {
         prev.lat,
         prev.lng
       );
-      if (!prev.caught && dist > 250) {
+      if (!prev.caught && dist > 120) {
         const nearby = offsetCoordinates(
           userLocation.lat,
           userLocation.lng,
-          8 + Math.random() * 6,
+          6 + Math.random() * 6,
           Math.floor(Math.random() * 360)
         );
         const updated: DailyMysterySpawn = {
@@ -268,7 +303,7 @@ export function App() {
       }
       return prev;
     });
-  }, [userLocation, allMembers]);
+  }, [userLocation, allMembers, caughtMap]);
 
   // Proximity sonar ping, smart haptics, and browser notifications
   useEffect(() => {

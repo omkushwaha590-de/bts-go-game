@@ -136,3 +136,36 @@
 .animate-capture-flash {
   animation: captureFlash 0.55s ease-out forwards;
 }
+
+@keyframes pixelHop {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes cardRevealFlip {
+  0% {
+    transform: perspective(900px) rotateY(90deg) scale(0.75);
+    opacity: 0;
+  }
+  60% {
+    transform: perspective(900px) rotateY(-10deg) scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(900px) rotateY(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-pixel-hop {
+  animation: pixelHop 0.9s steps(2, end) infinite;
+}
+
+.animate-card-reveal {
+  animation: cardRevealFlip 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
