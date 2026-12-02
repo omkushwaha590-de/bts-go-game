@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookHeart, Plus, Radar, Volume2, VolumeX } from 'lucide-react';
 import { AddCharacterModal } from './components/AddCharacterModal';
 import { PhotocardBinder } from './components/PhotocardBinder';
@@ -18,6 +18,7 @@ import {
   loadCustomCharacters,
   saveCustomCharacters,
 } from './utils/customStorage';
+import { calculateDistanceMeters, offsetCoordinates } from './utils/geo';
 
 type ActiveTab = 'radar' | 'cards';
 
@@ -66,6 +67,7 @@ export function App() {
   const [userLocation, setUserLocation] = useState<UserCoordinates | null>(null);
   const [gpsStatus, setGpsStatus] = useState<GpsStatus>('loading');
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const hasAutoScatteredRef = useRef(false);
 
   const allMembers = useMemo(
     () => [...BTS_MEMBERS, ...customCharacters],
@@ -137,6 +139,61 @@ export function App() {
       navigator.geolocation.clearWatch(watchId);
     };
   }, []);
+
+  // Auto-scatter default members within 8m-48m on first GPS lock if they are > 250m away
+  useEffect(() => {
+    if (!userLocation || hasAutoScatteredRef.current) return;
+    hasAutoScatteredRef.current = true;
+
+    const distances = [8, 13, 19, 25, 32, 40, 48];
+    setCustomCoords((prev) => {
+      const next = { ...prev };
+      let changed = false;
+
+      BTS_MEMBERS.forEach((member, idx) => {
+        const existing = prev[member.id];
+        const currentLat = existing ? existing.lat : member.lat;
+        const currentLng = existing ? existing.lng : member.lng;
+        const dist = calculateDistanceMeters(
+          userLocation.lat,
+          userLocation.lng,
+          currentLat,
+          currentLng
+        );
+
+        if (!existing && dist > 250) {
+          next[member.id] = offsetCoordinates(
+            userLocation.lat,
+            userLocation.lng,
+            distances[idx % distances.length],
+            (idx * 52 + 15) % 360
+          );
+          changed = true;
+        }
+      });
+
+      return changed ? next : prev;
+    });
+  }, [userLocation]);
+
+  const handleScatterNearby = () => {
+    if (!userLocation) return;
+    const distances = [8, 12, 17, 23, 30, 38, 46];
+    setCustomCoords((prev) => {
+      const next = { ...prev };
+      allMembers.forEach((member, idx) => {
+        if (!caughtMap[member.id]) {
+          next[member.id] = offsetCoordinates(
+            userLocation.lat,
+            userLocation.lng,
+            distances[idx % distances.length],
+            (idx * 52 + Math.floor(Math.random() * 25)) % 360
+          );
+        }
+      });
+      return next;
+    });
+  };
 
   const caughtCount = useMemo(
     () => allMembers.filter((m) => Boolean(caughtMap[m.id])).length,
@@ -269,6 +326,7 @@ export function App() {
             demoMode={demoMode}
             onCatchMember={handleCatchMember}
             onSetMemberSpot={handleSetMemberSpot}
+            onScatterNearby={handleScatterNearby}
           />
         ) : (
           <PhotocardBinder

@@ -35,6 +35,7 @@ interface RadarViewProps {
   demoMode: boolean;
   onCatchMember: (memberId: MemberId) => BtsTeam[];
   onSetMemberSpot: (memberId: MemberId) => void;
+  onScatterNearby: () => void;
 }
 
 interface MemberWithDistance {
@@ -107,6 +108,7 @@ export function RadarView({
   demoMode,
   onCatchMember,
   onSetMemberSpot,
+  onScatterNearby,
 }: RadarViewProps) {
   const [encounterMember, setEncounterMember] = useState<BtsMember | null>(null);
   const [justSetSpotId, setJustSetSpotId] = useState<MemberId | null>(null);
@@ -199,11 +201,22 @@ export function RadarView({
                     : gpsError || 'GPS permission denied'}
             </span>
           </div>
-          {demoMode && (
-            <span className="rounded-full bg-[#f5c542]/20 px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#f5c542] uppercase">
-              Couch Mode
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {gpsStatus === 'active' && userLocation && (
+              <button
+                type="button"
+                onClick={onScatterNearby}
+                className="rounded-full border border-[#9b51e0]/50 bg-[#9b51e0]/20 px-2.5 py-0.5 text-[10px] font-bold text-purple-100 transition hover:bg-[#9b51e0]/40"
+              >
+                Respawn Nearby
+              </button>
+            )}
+            {demoMode && (
+              <span className="rounded-full bg-[#f5c542]/20 px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#f5c542] uppercase">
+                Couch Mode
+              </span>
+            )}
+          </div>
         </div>
         {(gpsStatus === 'denied' || gpsStatus === 'unsupported') && !demoMode && (
           <p className="mt-1.5 text-[11px] text-purple-300/80">

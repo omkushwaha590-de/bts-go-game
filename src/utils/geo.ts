@@ -67,3 +67,25 @@ export function formatDistance(meters: number): string {
   }
   return `${(meters / 1000).toFixed(2)} km`;
 }
+
+/**
+ * Generates coordinates at a specific distance (in meters) and bearing (in degrees)
+ * from a center coordinate.
+ */
+export function offsetCoordinates(
+  lat: number,
+  lng: number,
+  distanceMeters: number,
+  bearingDegrees: number
+): { lat: number; lng: number } {
+  const bearingRad = toRadians(bearingDegrees);
+  const dLat = (distanceMeters * Math.cos(bearingRad)) / 111320;
+  const dLng =
+    (distanceMeters * Math.sin(bearingRad)) /
+    (111320 * Math.cos(toRadians(lat)));
+
+  return {
+    lat: lat + dLat,
+    lng: lng + dLng,
+  };
+}
