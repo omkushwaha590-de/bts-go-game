@@ -15,7 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import type { BtsMember, BtsTeam, MemberId } from '../data/btsData';
-import { isMuted, playClip, stopAudio } from '../utils/audioPlayer';
+import {
+  isMuted,
+  playBallTick,
+  playBallWhoosh,
+  playClip,
+  playLevelUpFanfare,
+  stopAudio,
+} from '../utils/audioPlayer';
 import { playShutterSound, unlockAudioContext } from '../utils/proximityFeedback';
 import { MemberAvatar } from './MemberAvatar';
 
@@ -27,11 +34,17 @@ interface CameraCatchModalProps {
   isGoldenFoil?: boolean;
   hasNextTarget?: boolean;
   onNextTarget?: () => void;
-  onCatchComplete: (memberId: MemberId) => BtsTeam[];
+  onCatchComplete: (memberId: MemberId, bonusXp?: number) => BtsTeam[];
   onClose: () => void;
 }
 
-type CatchPhase = 'aiming' | 'throwing' | 'catching' | 'missed' | 'caught';
+type CatchPhase =
+  | 'aiming'
+  | 'throwing'
+  | 'absorbing'
+  | 'shaking'
+  | 'missed'
+  | 'caught';
 type FacingMode = 'environment' | 'user';
 
 interface DeviceOrientationEventWithPermission {
@@ -42,31 +55,14 @@ interface WebkitDeviceOrientationEvent extends DeviceOrientationEvent {
   webkitCompassHeading?: number;
 }
 
+const COMPASS_LABELS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
 function normalizeDegrees(deg: number): number {
   return ((deg % 360) + 360) % 360;
 }
 
 function computeDeltaAngle(targetDeg: number, currentDeg: number): number {
   return ((targetDeg - currentDeg + 540) % 360) - 180;
-}
-
-function getRelativeDirectionLabel(deltaAngle: number): {
-  zone: string;
-  heatColor: string;
-} {
-  const abs = Math.abs(deltaAngle);
-  if (abs <= 25) return { zone: 'Front • Locked', heatColor: '#f5c542' };
-  if (abs >= 135) return { zone: 'Behind You', heatColor: '#6366f1' };
-  if (deltaAngle < 0) {
-    return {
-      zone: abs <= 65 ? 'Front-Left' : 'To Your Left',
-      heatColor: abs <= 65 ? '#ec4899' : '#9b51e0',
-    };
-  }
-  return {
-    zone: abs <= 65 ? 'Front-Right' : 'To Your Right',
-    heatColor: abs <= 65 ? '#ec4899' : '#9b51e0',
-  };
 }
 
 function formatSouvenirDate(date = new Date()): string {
@@ -133,20 +129,17 @@ export function CameraCatchModal({
   const streamRef = useRef<MediaStream | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragStartXRef = useRef<number | null>(null);
-  const throwTimerRef = useRef<number | null>(null);
-  const missTimerRef = useRef<number | null>(null);
+  const timersRef = useRef<number[]>([]);
 
-  // Randomize 360° spawn bearing if not explicitly provided
   const targetBearing = useMemo(
     () => propTargetBearing ?? Math.floor(Math.random() * 360),
     [propTargetBearing]
   );
 
-  // Randomly pick 1 photo from the character's photos[] pool per encounter
   const selectedPhotoPath = useMemo(() => {
-    const pool = (photoPool && photoPool.length > 0 ? photoPool : [member.photoPath]).filter(
-      Boolean
-    );
+    const pool = (
+      photoPool && photoPool.length > 0 ? photoPool : [member.photoPath]
+    ).filter(Boolean);
     if (pool.length === 0) return '';
     return pool[Math.floor(Math.random() * pool.length)];
   }, [photoPool, member.photoPath]);
@@ -154,6 +147,7 @@ export function CameraCatchModal({
   const activeAudioPath = audioOverride || member.audioPath;
 
   const [compassHeading, setCompassHeading] = useState<number | null>(null);
+  const [pitchBeta, setPitchBeta] = useState<number>(60);
   const [manualPanOffsetDeg, setManualPanOffsetDeg] = useState<number>(0);
   const [compassNeedsPermission, setCompassNeedsPermission] = useState<boolean>(
     () =>
@@ -168,15 +162,58 @@ export function CameraCatchModal({
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraFallback, setCameraFallback] = useState(false);
   const [phase, setPhase] = useState<CatchPhase>('aiming');
+  const [shakeCount, setShakeCount] = useState<number>(0);
   const [missToast, setMissToast] = useState<string | null>(null);
   const [showFlash, setShowFlash] = useState(false);
+  const [isScreenShaking, setIsScreenShaking] = useState(false);
+  const [timingScale, setTimingScale] = useState<number>(1);
+  const [throwPopup, setThrowPopup] = useState<{
+    label: string;
+    color: string;
+  } | null>(null);
   const [unlockedTeams, setUnlockedTeams] = useState<BtsTeam[]>([]);
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
   const [rewardCardFlipped, setRewardCardFlipped] = useState(false);
 
-  // Effective heading: live compass + manual pan, or 0° base + manual pan
-  // so random targetBearing (0..359°) places the character all around 360°.
+  const timingScaleRef = useRef<number>(1);
+  timingScaleRef.current = timingScale;
+
+  const clearAllTimers = () => {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current = [];
+  };
+
+  useEffect(() => {
+    clearAllTimers();
+    setPhase('aiming');
+    setShakeCount(0);
+    setMissToast(null);
+    setThrowPopup(null);
+    setRewardCardFlipped(false);
+    setUnlockedTeams([]);
+    setManualPanOffsetDeg(0);
+  }, [member.id, propTargetBearing]);
+
+  // Shrinking Pokémon GO-style timing ring animation (1.8s cycle)
+  useEffect(() => {
+    if (phase !== 'aiming') return;
+    let frameId = 0;
+    const cycleMs = 1800;
+    const start = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = (now - start) % cycleMs;
+      const progress = elapsed / cycleMs;
+      const nextScale = 1 - progress * 0.78; // 1.0 -> 0.22
+      setTimingScale(nextScale);
+      frameId = requestAnimationFrame(tick);
+    };
+
+    frameId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameId);
+  }, [phase]);
+
   const effectiveHeading = useMemo(() => {
     const base = compassHeading ?? 0;
     return normalizeDegrees(base + manualPanOffsetDeg);
@@ -193,7 +230,14 @@ export function CameraCatchModal({
   const isTargetInFrame = Math.abs(deltaAngle) <= 28;
   const isTargetLocked = Math.abs(deltaAngle) <= 25;
   const offsetXPercent = (deltaAngle / 35) * 50;
-  const relDir = getRelativeDirectionLabel(deltaAngle);
+  const pitchOffsetPx = Math.max(-28, Math.min(28, (60 - pitchBeta) * 0.8));
+
+  const timingRingColor =
+    timingScale < 0.38
+      ? '#c084fc' // Tight -> Purple (EXCELLENT)
+      : timingScale < 0.65
+        ? '#f5c542' // Medium -> Gold (GREAT)
+        : '#34d399'; // Wide -> Green (NICE)
 
   const stopCameraTracks = () => {
     if (streamRef.current) {
@@ -201,15 +245,6 @@ export function CameraCatchModal({
       streamRef.current = null;
     }
   };
-
-  // Reset encounter state whenever target member changes (continuous AR Hunt)
-  useEffect(() => {
-    setPhase('aiming');
-    setMissToast(null);
-    setRewardCardFlipped(false);
-    setUnlockedTeams([]);
-    setManualPanOffsetDeg(0);
-  }, [member.id, propTargetBearing]);
 
   const startCamera = async (mode: FacingMode, isCancelled: () => boolean) => {
     stopCameraTracks();
@@ -258,7 +293,7 @@ export function CameraCatchModal({
       try {
         await videoRef.current.play();
       } catch {
-        // Ignore autoplay promise rejections on muted inline video
+        // Ignore muted inline autoplay promise rejection
       }
     }
     setCameraReady(true);
@@ -270,12 +305,7 @@ export function CameraCatchModal({
 
     return () => {
       cancelled = true;
-      if (throwTimerRef.current !== null) {
-        window.clearTimeout(throwTimerRef.current);
-      }
-      if (missTimerRef.current !== null) {
-        window.clearTimeout(missTimerRef.current);
-      }
+      clearAllTimers();
       stopCameraTracks();
     };
   }, [facingMode]);
@@ -286,6 +316,10 @@ export function CameraCatchModal({
     }
 
     const handleOrientation = (event: DeviceOrientationEvent) => {
+      if (typeof event.beta === 'number' && Number.isFinite(event.beta)) {
+        setPitchBeta(event.beta);
+      }
+
       const webkitHeading = (event as WebkitDeviceOrientationEvent)
         .webkitCompassHeading;
       if (typeof webkitHeading === 'number' && Number.isFinite(webkitHeading)) {
@@ -324,8 +358,11 @@ export function CameraCatchModal({
     }
   };
 
+  const isBusy =
+    phase === 'throwing' || phase === 'absorbing' || phase === 'shaking';
+
   const handleClose = () => {
-    if (phase === 'throwing' || phase === 'catching') return;
+    if (isBusy) return;
     stopAudio();
     stopCameraTracks();
     onClose();
@@ -355,60 +392,111 @@ export function CameraCatchModal({
   const triggerThrow = () => {
     if (phase !== 'aiming') return;
     unlockAudioContext();
+    playBallWhoosh();
     setMissToast(null);
     setPhase('throwing');
 
-    throwTimerRef.current = window.setTimeout(() => {
+    const capturedTiming = timingScaleRef.current;
+
+    const impactTimer = window.setTimeout(() => {
       const liveDelta = Math.abs(deltaAngleRef.current);
       const isHit = liveDelta <= 22;
 
       if (!isHit) {
         setPhase('missed');
         setMissToast('Missed! Center the character in the reticle first!');
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try {
-            navigator.vibrate?.(60);
-          } catch {
-            // Ignore
-          }
+        try {
+          navigator.vibrate?.(60);
+        } catch {
+          // Ignore
         }
-        missTimerRef.current = window.setTimeout(() => {
-          setPhase('aiming');
-        }, 450);
-        window.setTimeout(() => {
-          setMissToast(null);
-        }, 2200);
+        timersRef.current.push(
+          window.setTimeout(() => setPhase('aiming'), 450),
+          window.setTimeout(() => setMissToast(null), 2200)
+        );
         return;
       }
 
-      setPhase('catching');
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        try {
-          navigator.vibrate?.([100, 50, 200]);
-        } catch {
-          // Ignore vibration errors
-        }
+      // Evaluate Timing Ring Bonus
+      let bonusXp = 0;
+      let popup = { label: 'NICE! +100 XP', color: '#34d399' };
+      if (capturedTiming < 0.38) {
+        bonusXp = 50;
+        popup = { label: 'EXCELLENT! +150 XP', color: '#f5c542' };
+      } else if (capturedTiming < 0.65) {
+        bonusXp = 25;
+        popup = { label: 'GREAT! +125 XP', color: '#c084fc' };
       }
+      setThrowPopup(popup);
 
+      // Impact screen shake + purple flash
+      setIsScreenShaking(true);
+      timersRef.current.push(
+        window.setTimeout(() => setIsScreenShaking(false), 360)
+      );
+
+      setPhase('absorbing');
       setShowFlash(true);
-      window.setTimeout(() => setShowFlash(false), 500);
-      void playClip(activeAudioPath);
+      timersRef.current.push(window.setTimeout(() => setShowFlash(false), 380));
 
-      const newlyUnlocked = onCatchComplete(member.id);
-      setUnlockedTeams(newlyUnlocked);
+      // 3 Suspenseful Wiggles on the Ground Portal
+      const startShaking = window.setTimeout(() => {
+        setPhase('shaking');
+        setShakeCount(1);
+        playBallTick();
+        try {
+          navigator.vibrate?.(70);
+        } catch {
+          // Ignore
+        }
 
-      window.setTimeout(() => {
-        setPhase('caught');
-        const isOt7 = newlyUnlocked.some((t) => t.id === 'ot7');
-        const colors = ['#9b51e0', '#f5c542', '#c084fc', '#ffffff'];
-        confetti({
-          particleCount: isOt7 ? 150 : 90,
-          spread: isOt7 ? 105 : 75,
-          origin: { y: 0.52 },
-          colors,
-        });
+        timersRef.current.push(
+          window.setTimeout(() => {
+            setShakeCount(2);
+            playBallTick();
+            try {
+              navigator.vibrate?.(70);
+            } catch {
+              // Ignore
+            }
+          }, 550),
+          window.setTimeout(() => {
+            setShakeCount(3);
+            playBallTick();
+            try {
+              navigator.vibrate?.(80);
+            } catch {
+              // Ignore
+            }
+          }, 1100),
+          window.setTimeout(() => {
+            try {
+              navigator.vibrate?.([120, 60, 220]);
+            } catch {
+              // Ignore
+            }
+            playLevelUpFanfare();
+            void playClip(activeAudioPath);
+            const newlyUnlocked = onCatchComplete(member.id, bonusXp);
+            setUnlockedTeams(newlyUnlocked);
+            setPhase('caught');
+
+            const isOt7 = newlyUnlocked.some((t) => t.id === 'ot7');
+            const colors = ['#9b51e0', '#f5c542', '#c084fc', '#ffffff'];
+            confetti({
+              particleCount: isOt7 ? 150 : 95,
+              spread: isOt7 ? 105 : 75,
+              origin: { y: 0.52 },
+              colors,
+            });
+          }, 1680)
+        );
       }, 320);
+
+      timersRef.current.push(startShaking);
     }, 550);
+
+    timersRef.current.push(impactTimer);
   };
 
   const handleTakeSnapshot = async () => {
@@ -432,7 +520,6 @@ export function CameraCatchModal({
 
       ctx.scale(scale, scale);
 
-      // 1. Background: Video frame or Cosmic Purple AR Backdrop
       const video = videoRef.current;
       if (
         !cameraFallback &&
@@ -479,34 +566,27 @@ export function CameraCatchModal({
         ctx.fillRect(0, 0, vw, vh);
       }
 
-      // 2. Composite Full-Resolution Holographic Portrait Card (160x215)
       const cardW = 160;
       const cardH = 215;
       const cardX = (vw - cardW) / 2 + (deltaAngle / 35) * (vw * 0.5);
       const cardY = vh * 0.24;
 
-      // Ground shadow ellipse
       ctx.save();
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.strokeStyle = isGoldenFoil ? '#f5c542' : '#9b51e0';
+      ctx.lineWidth = 3;
+      ctx.fillStyle = 'rgba(155, 81, 224, 0.25)';
       ctx.beginPath();
       ctx.ellipse(
         cardX + cardW / 2,
-        cardY + cardH + 14,
-        52,
-        10,
+        cardY + cardH + 22,
+        84,
+        22,
         0,
         0,
         Math.PI * 2
       );
       ctx.fill();
-      ctx.restore();
-
-      ctx.save();
-      ctx.shadowColor = isGoldenFoil ? '#f5c542' : '#9b51e0';
-      ctx.shadowBlur = 28;
-      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 16);
-      ctx.fillStyle = '#1a0d2e';
-      ctx.fill();
+      ctx.stroke();
       ctx.restore();
 
       const portrait = await loadImage(selectedPhotoPath);
@@ -520,7 +600,7 @@ export function CameraCatchModal({
         let dw = cardW;
         let dh = cardH;
         let dx = cardX;
-        const dy = cardY; // object-top framing
+        const dy = cardY;
         if (imgRatio > boxRatio) {
           dw = cardH * imgRatio;
           dx = cardX - (dw - cardW) / 2;
@@ -559,27 +639,6 @@ export function CameraCatchModal({
       ctx.stroke();
       ctx.restore();
 
-      // Name pill beneath card
-      const pillW = Math.min(vw - 48, 190);
-      const pillH = 32;
-      const pillX = cardX + (cardW - pillW) / 2;
-      const pillY = cardY + cardH + 10;
-      ctx.save();
-      drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 16);
-      ctx.fillStyle = 'rgba(13, 6, 24, 0.88)';
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = isGoldenFoil ? '#f5c542' : 'rgba(155, 81, 224, 0.75)';
-      ctx.stroke();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '700 13px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(member.stageName, pillX + pillW / 2, pillY + pillH / 2);
-      ctx.restore();
-
-      // 3. Bottom-right souvenir stamp badge
       const stampText = `ARMY RADAR • ${member.stageName.toUpperCase()} • ${formatSouvenirDate()} 💜`;
       ctx.save();
       ctx.font = '700 10px sans-serif';
@@ -629,7 +688,7 @@ export function CameraCatchModal({
         return;
       }
     } catch {
-      // Fallback to direct anchor download below
+      // Fallback
     }
 
     const link = document.createElement('a');
@@ -669,6 +728,7 @@ export function CameraCatchModal({
 
   const absDeltaDeg = Math.round(Math.abs(deltaAngle));
   const turnDirection = deltaAngle > 0 ? 'Right' : 'Left';
+  const markerLeftPercent = Math.max(6, Math.min(94, 50 + (deltaAngle / 180) * 44));
 
   return (
     <div
@@ -676,7 +736,9 @@ export function CameraCatchModal({
       onPointerMove={handleViewportPointerMove}
       onPointerUp={handleViewportPointerUp}
       onPointerCancel={handleViewportPointerUp}
-      className="fixed inset-0 z-50 flex touch-pan-y flex-col justify-between overflow-hidden bg-[#0d0618] select-none"
+      className={`fixed inset-0 z-[600] flex touch-pan-y flex-col justify-between overflow-hidden bg-[#0d0618] select-none ${
+        isScreenShaking ? 'animate-screen-shake' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="ar-encounter-title"
@@ -713,28 +775,28 @@ export function CameraCatchModal({
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/75" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/75" />
 
       {showFlash && (
         <div className="animate-capture-flash pointer-events-none absolute inset-0 z-40 bg-white" />
       )}
 
-      {/* Top AR HUD Bar + 360° Radar Arc */}
+      {/* Top AR HUD Bar + 360° Compass Strip */}
       <div className="relative z-20 px-4 pt-[max(1rem,env(safe-area-inset-top))]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 backdrop-blur-md">
+            <div className="inline-flex items-center gap-1.5 rounded-full border-2 border-purple-400/50 bg-black/65 px-3 py-1.5 backdrop-blur-md">
               {cameraFallback ? (
                 <VideoOff className="h-3.5 w-3.5 text-[#f5c542]" />
               ) : (
                 <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
               )}
-              <span className="text-[11px] font-semibold tracking-wide text-white">
+              <span className="font-game text-[11px] font-bold tracking-wide text-white">
                 {cameraFallback
-                  ? 'Cosmic AR'
+                  ? 'COSMIC AR'
                   : facingMode === 'user'
-                    ? 'Selfie AR'
-                    : 'Live AR'}
+                    ? 'SELFIE AR'
+                    : 'LIVE AR'}
               </span>
             </div>
 
@@ -742,10 +804,10 @@ export function CameraCatchModal({
               <button
                 type="button"
                 onClick={handleRequestCompass}
-                className="inline-flex items-center gap-1 rounded-full border border-[#f5c542]/50 bg-[#f5c542]/20 px-2.5 py-1.5 text-[11px] font-bold text-[#f5c542] backdrop-blur-md"
+                className="btn-game-gold inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-extrabold"
               >
                 <Compass className="h-3.5 w-3.5" />
-                Enable Compass 🧭
+                Compass
               </button>
             )}
           </div>
@@ -755,7 +817,7 @@ export function CameraCatchModal({
               <button
                 type="button"
                 onClick={() => void startCamera(facingMode, () => false)}
-                className="inline-flex items-center gap-1 rounded-full border border-[#f5c542]/50 bg-[#f5c542]/20 px-2.5 py-1.5 text-[11px] font-bold text-[#f5c542] backdrop-blur-md"
+                className="btn-game-gold inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-extrabold"
               >
                 <RefreshCw className="h-3 w-3" />
                 Retry Camera
@@ -766,8 +828,8 @@ export function CameraCatchModal({
               <button
                 type="button"
                 onClick={handleFlipCamera}
-                disabled={phase === 'throwing' || phase === 'catching'}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-md transition hover:bg-black/75 disabled:opacity-40"
+                disabled={isBusy}
+                className="btn-game-dark inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-40"
               >
                 <RefreshCw className="h-3.5 w-3.5 text-[#f5c542]" />
                 Flip
@@ -777,118 +839,155 @@ export function CameraCatchModal({
             <button
               type="button"
               onClick={handleClose}
-              disabled={phase === 'throwing' || phase === 'catching'}
+              disabled={isBusy}
               aria-label="Close AR encounter"
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white backdrop-blur-md transition hover:bg-black/75 disabled:opacity-40"
+              className="btn-game-dark flex h-9 w-9 items-center justify-center rounded-full text-white disabled:opacity-40"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* 360° Hot/Cold Radar Arc Hint */}
+        {/* 360° Compass Strip */}
         {phase !== 'caught' && (
-          <div className="mt-2.5 flex justify-center">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/60 px-3.5 py-1 text-[11px] font-semibold backdrop-blur-md">
+          <div className="mx-auto mt-2.5 max-w-xs">
+            <div className="relative flex items-center justify-between rounded-full border-2 border-purple-400/40 bg-black/70 px-3 py-1 text-[9px] font-extrabold tracking-widest text-purple-200/80 backdrop-blur-md">
+              {COMPASS_LABELS.map((lbl) => (
+                <span key={lbl}>{lbl}</span>
+              ))}
               <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: relDir.heatColor }}
+                className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-white bg-[#9b51e0] shadow-[0_0_10px_#f5c542] transition-all duration-100"
+                style={{ left: `${markerLeftPercent}%` }}
               />
-              <span className="text-white">{relDir.zone}</span>
-              <span className="text-purple-300/70 tabular-nums">
-                ({absDeltaDeg}°)
-              </span>
             </div>
           </div>
         )}
       </div>
 
-      {/* Center Target Reticle (50% X, 42% Y) */}
-      {phase !== 'caught' && (
+      {/* Pokémon GO-Style Shrinking Timing Ring Reticle */}
+      {phase !== 'caught' && phase !== 'shaking' && (
         <div
-          className="pointer-events-none absolute left-1/2 top-[42%] z-10 -translate-x-1/2 -translate-y-1/2"
+          className="pointer-events-none absolute left-1/2 top-[44%] z-10 -translate-x-1/2 -translate-y-1/2"
           aria-hidden="true"
         >
           <div
-            className={`flex h-60 w-48 items-center justify-center rounded-3xl border-2 border-dashed transition-all duration-200 ${
-              isTargetLocked
-                ? 'scale-105 border-[#f5c542] bg-[#f5c542]/10 shadow-[0_0_28px_rgba(245,197,66,0.4)]'
-                : isTargetInFrame
-                  ? 'border-[#9b51e0]/70 bg-[#9b51e0]/5'
-                  : 'border-white/20 opacity-40'
+            className={`relative flex h-48 w-48 items-center justify-center rounded-full border-2 transition-opacity duration-200 ${
+              isTargetInFrame
+                ? 'border-white/85 shadow-[0_0_24px_rgba(255,255,255,0.25)]'
+                : 'border-white/25 opacity-40'
             }`}
           >
-            <span
-              className={`text-lg font-bold ${
-                isTargetLocked ? 'text-[#f5c542]' : 'text-white/40'
-              }`}
-            >
-              [ + ]
-            </span>
+            {isTargetInFrame && (
+              <div
+                className="absolute inset-0 rounded-full border-4"
+                style={{
+                  borderColor: timingRingColor,
+                  transform: `scale(${timingScale})`,
+                  boxShadow: `0 0 18px ${timingRingColor}`,
+                }}
+              />
+            )}
           </div>
         </div>
       )}
 
-      {/* World-Space Positioned Full-Res Holographic Portrait Card */}
+      {/* Floating XP / Timing Popup */}
+      {throwPopup && (
+        <div className="animate-xp-popup pointer-events-none absolute top-[32%] left-1/2 z-30 -translate-x-1/2">
+          <span
+            className="font-game rounded-full border-2 border-white/60 bg-black/80 px-4 py-1.5 text-base font-bold tracking-wide shadow-2xl"
+            style={{ color: throwPopup.color }}
+          >
+            {throwPopup.label}
+          </span>
+        </div>
+      )}
+
+      {/* World-Space Grounded 3D AR Portal + Moving Character */}
       {phase !== 'caught' && (
         <div
-          className="pointer-events-none absolute top-[42%] left-1/2 z-10 -translate-y-1/2 transition-transform duration-75 ease-out"
+          className="pointer-events-none absolute left-1/2 z-10 transition-transform duration-75 ease-out"
           style={{
+            top: `calc(44% + ${pitchOffsetPx}px)`,
             transform: `translate(calc(-50% + ${offsetXPercent}vw), -50%)`,
           }}
         >
-          <div
-            className={`flex flex-col items-center transition-all duration-300 ${
-              phase === 'catching'
-                ? 'scale-0 opacity-0'
-                : 'animate-ar-bob scale-100 opacity-100'
-            }`}
-          >
-            {/* Glowing Rounded Holographic Character Card */}
+          <div className="relative flex flex-col items-center">
             <div
-              className={`relative h-[215px] w-[160px] overflow-hidden rounded-2xl border-2 bg-[#1a0d2e] shadow-[0_14px_38px_rgba(155,81,224,0.65)] ${
-                isGoldenFoil
-                  ? 'border-[#f5c542]'
-                  : isTargetLocked
-                    ? 'border-[#f5c542]'
-                    : 'border-purple-400'
+              className={`transition-all duration-300 ${
+                phase === 'absorbing' || phase === 'shaking'
+                  ? 'scale-0 opacity-0'
+                  : 'animate-figure8 scale-100 opacity-100'
               }`}
             >
-              <MemberAvatar
-                member={member}
-                srcOverride={selectedPhotoPath}
-                size="card"
-                className="h-full w-full"
-              />
+              <div
+                className={`relative h-[205px] w-[154px] overflow-hidden rounded-2xl border-2 bg-[#1a0d2e] shadow-[0_14px_38px_rgba(155,81,224,0.65)] ${
+                  isGoldenFoil || isTargetLocked
+                    ? 'border-[#f5c542]'
+                    : 'border-purple-400'
+                }`}
+              >
+                <MemberAvatar
+                  member={member}
+                  srcOverride={selectedPhotoPath}
+                  size="card"
+                  className="h-full w-full"
+                />
+              </div>
+
+              <div className="mx-auto mt-2 w-max rounded-full border-2 border-purple-400/50 bg-[#0d0618]/90 px-3.5 py-1 text-center shadow-lg backdrop-blur-md">
+                <p id="ar-encounter-title" className="font-game text-xs font-bold text-white">
+                  {member.stageName}
+                </p>
+                <p className="text-[9px] font-extrabold tracking-wider text-[#f5c542] uppercase">
+                  {isGoldenFoil ? 'Golden Foil • Daily' : member.title}
+                </p>
+              </div>
             </div>
 
-            {/* Clean Name Pill Directly Beneath */}
-            <div className="mt-2.5 rounded-full border border-white/20 bg-[#0d0618]/90 px-3.5 py-1 text-center shadow-lg backdrop-blur-md">
-              <p id="ar-encounter-title" className="text-xs font-extrabold text-white">
-                {member.stageName}
-              </p>
-              <p className="text-[10px] font-semibold tracking-wider text-[#f5c542] uppercase">
-                {isGoldenFoil ? 'Golden Foil • Daily' : member.title}
-              </p>
-            </div>
+            {phase === 'shaking' && (
+              <div className="absolute bottom-6 z-20 flex flex-col items-center">
+                <div
+                  key={shakeCount}
+                  className="animate-ball-wiggle flex h-16 w-16 items-center justify-center rounded-full border-2 border-[#f5c542] bg-gradient-to-b from-[#9b51e0] to-[#2e1065] text-2xl shadow-[0_0_28px_rgba(245,197,66,0.8)]"
+                >
+                  💜
+                </div>
+                <span className="font-game mt-2 rounded-full border border-[#f5c542]/50 bg-black/75 px-3 py-0.5 text-xs font-bold text-[#f5c542]">
+                  Wiggle {shakeCount}/3...
+                </span>
+              </div>
+            )}
 
-            {/* Ground Shadow Ellipse */}
-            <div className="mt-1.5 h-3.5 w-24 rounded-full bg-black/55 blur-[3px]" />
+            <div
+              className="pointer-events-none -mt-3 h-24 w-44"
+              style={{ transform: 'perspective(600px) rotateX(68deg)' }}
+            >
+              <div
+                className={`h-full w-full rounded-full border-4 shadow-[0_0_32px_rgba(155,81,224,0.85)] ${
+                  isGoldenFoil || isTargetLocked
+                    ? 'border-[#f5c542] bg-[#f5c542]/20'
+                    : 'border-[#9b51e0] bg-[#9b51e0]/20'
+                }`}
+              >
+                <div className="h-full w-full animate-ping rounded-full border border-[#f5c542]/50 opacity-35" />
+              </div>
+            </div>
           </div>
         </div>
       )}
 
       {/* Off-Screen Left / Right Directional HUD Arrows */}
-      {phase !== 'caught' && Math.abs(deltaAngle) > 25 && (
+      {phase !== 'caught' && phase !== 'shaking' && Math.abs(deltaAngle) > 25 && (
         <>
           {deltaAngle < -25 ? (
-            <div className="pointer-events-none absolute top-[42%] left-3 z-20 flex -translate-y-1/2 animate-pulse items-center gap-1 rounded-full border border-[#f5c542]/60 bg-black/75 px-3 py-1.5 text-xs font-bold text-[#f5c542] shadow-lg backdrop-blur-md">
+            <div className="pointer-events-none absolute top-[44%] left-3 z-20 flex -translate-y-1/2 animate-pulse items-center gap-1 rounded-full border-2 border-[#f5c542] bg-black/80 px-3 py-1.5 text-xs font-extrabold text-[#f5c542] shadow-lg backdrop-blur-md">
               <ChevronLeft className="h-4 w-4" />
-              <span>Turn Left {absDeltaDeg}°</span>
+              <span>{absDeltaDeg}°</span>
             </div>
           ) : (
-            <div className="pointer-events-none absolute top-[42%] right-3 z-20 flex -translate-y-1/2 animate-pulse items-center gap-1 rounded-full border border-[#f5c542]/60 bg-black/75 px-3 py-1.5 text-xs font-bold text-[#f5c542] shadow-lg backdrop-blur-md">
-              <span>Turn Right {absDeltaDeg}°</span>
+            <div className="pointer-events-none absolute top-[44%] right-3 z-20 flex -translate-y-1/2 animate-pulse items-center gap-1 rounded-full border-2 border-[#f5c542] bg-black/80 px-3 py-1.5 text-xs font-extrabold text-[#f5c542] shadow-lg backdrop-blur-md">
+              <span>{absDeltaDeg}°</span>
               <ChevronRight className="h-4 w-4" />
             </div>
           )}
@@ -897,32 +996,32 @@ export function CameraCatchModal({
 
       {/* Miss Toast */}
       {missToast && (
-        <div className="pointer-events-none absolute top-28 left-1/2 z-30 -translate-x-1/2 rounded-full border border-rose-400/50 bg-rose-950/90 px-4 py-1.5 text-xs font-bold text-rose-200 shadow-lg backdrop-blur-md">
+        <div className="pointer-events-none absolute top-28 left-1/2 z-30 -translate-x-1/2 rounded-full border-2 border-rose-400 bg-rose-950/90 px-4 py-1.5 text-xs font-extrabold text-rose-200 shadow-lg backdrop-blur-md">
           {missToast}
         </div>
       )}
 
       {/* Bottom Controls: Guidance Prompt, BTS Ball & Snapshot Shutter */}
-      {phase !== 'caught' && (
+      {phase !== 'caught' && phase !== 'shaking' && (
         <div className="relative z-20 flex flex-col items-center pb-[max(2rem,env(safe-area-inset-bottom))]">
           <div className="mb-2 flex flex-col items-center gap-1">
             {isTargetLocked ? (
-              <div className="rounded-full border border-[#f5c542]/60 bg-[#f5c542]/20 px-3.5 py-1 text-xs font-bold text-[#f5c542] backdrop-blur-md">
-                ✨ Target Found! Throw ARMY Bomb!
+              <div className="font-game rounded-full border-2 border-[#f5c542] bg-[#f5c542]/20 px-4 py-1 text-xs font-bold text-[#f5c542] backdrop-blur-md">
+                ✨ Time Your Throw!
               </div>
             ) : !isTargetInFrame ? (
-              <div className="rounded-full border border-white/15 bg-black/65 px-3.5 py-1 text-xs font-semibold text-purple-100 backdrop-blur-md">
+              <div className="rounded-full border border-white/20 bg-black/70 px-3.5 py-1 text-xs font-bold text-purple-100 backdrop-blur-md">
                 {deltaAngle < 0
-                  ? `◀ Turn Left ${absDeltaDeg}° to spot ${member.stageName}`
-                  : `Turn Right ${absDeltaDeg}° ▶ to spot ${member.stageName}`}
+                  ? `◀ Turn Left ${absDeltaDeg}°`
+                  : `Turn Right ${absDeltaDeg}° ▶`}
               </div>
             ) : (
-              <div className="rounded-full border border-purple-400/40 bg-black/65 px-3.5 py-1 text-xs font-semibold text-purple-100 backdrop-blur-md">
-                Center {member.stageName} in the target ring
+              <div className="rounded-full border border-purple-400/50 bg-black/70 px-3.5 py-1 text-xs font-bold text-purple-100 backdrop-blur-md">
+                Center {member.stageName} in the ring
               </div>
             )}
 
-            <div className="flex items-center gap-1.5 text-[10px] font-medium text-purple-200/75">
+            <div className="flex items-center gap-1.5 text-[10px] font-bold text-purple-200/80">
               {isTargetInFrame ? (
                 <>
                   <ChevronUp className="h-3 w-3 text-[#f5c542]" />
@@ -931,7 +1030,7 @@ export function CameraCatchModal({
               ) : (
                 <>
                   <MoveHorizontal className="h-3 w-3 text-[#f5c542]" />
-                  <span>Turn {turnDirection} or drag view ↔️</span>
+                  <span>Turn {turnDirection} or drag view</span>
                 </>
               )}
             </div>
@@ -945,26 +1044,26 @@ export function CameraCatchModal({
               onPointerUp={handleBallPointerUp}
               onTouchStart={handleBallTouchStart}
               onTouchEnd={handleBallTouchEnd}
-              disabled={phase === 'throwing' || phase === 'catching'}
+              disabled={isBusy}
               aria-label="Throw ARMY Bomb BTS Ball"
-              className={`relative flex h-[76px] w-[76px] touch-none items-center justify-center rounded-full border-2 text-white transition-all duration-550 ease-out select-none active:scale-95 ${
-                phase === 'throwing' || phase === 'catching'
+              className={`relative flex h-[78px] w-[78px] touch-none items-center justify-center rounded-full border-2 text-white transition-all duration-550 ease-out select-none active:scale-95 ${
+                isBusy
                   ? '-translate-y-[300px] scale-[0.5] opacity-0'
                   : phase === 'missed'
                     ? 'translate-x-10 -translate-y-24 scale-75 opacity-30'
                     : isTargetInFrame
-                      ? 'border-[#f5c542] bg-gradient-to-b from-[#9b51e0] via-[#6d28d9] to-[#2e1065] shadow-[0_0_28px_rgba(155,81,224,0.85)]'
-                      : 'border-white/25 bg-[#1a0d2e]/70 opacity-55'
+                      ? 'border-[#f5c542] bg-gradient-to-b from-[#b86bff] via-[#7c3aed] to-[#2e1065] shadow-[0_0_30px_rgba(155,81,224,0.9)]'
+                      : 'border-white/25 bg-[#1a0d2e]/75 opacity-60'
               }`}
             >
               <span
-                className={`pointer-events-none absolute -inset-2 rounded-full border ${
-                  isTargetInFrame ? 'border-[#f5c542]/50' : 'border-white/10'
+                className={`pointer-events-none absolute -inset-2 rounded-full border-2 ${
+                  isTargetInFrame ? 'border-[#f5c542]/60' : 'border-white/10'
                 }`}
               />
               <div className="flex flex-col items-center">
                 <span className="text-2xl leading-none">💜</span>
-                <span className="mt-0.5 text-[9px] font-extrabold tracking-wider text-[#f5c542] uppercase">
+                <span className="font-game mt-0.5 text-[9px] font-bold tracking-wider text-[#f5c542] uppercase">
                   BTS Ball
                 </span>
               </div>
@@ -973,9 +1072,9 @@ export function CameraCatchModal({
             <button
               type="button"
               onClick={handleTakeSnapshot}
-              disabled={isCapturing || phase === 'throwing' || phase === 'catching'}
+              disabled={isCapturing || isBusy}
               aria-label="Take AR photo"
-              className="absolute right-4 flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-black/60 text-white backdrop-blur-md transition hover:bg-black/80 active:scale-95 disabled:opacity-40"
+              className="btn-game-dark absolute right-4 flex h-12 w-12 items-center justify-center rounded-full text-white disabled:opacity-40"
             >
               <Camera className="h-5 w-5 text-[#f5c542]" />
             </button>
@@ -986,24 +1085,23 @@ export function CameraCatchModal({
       {/* Post-Catch Celebration Overlay with Flipping High-Res Photocard */}
       {phase === 'caught' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-3xl border border-white/15 bg-[#160b26] p-6 text-center shadow-2xl">
-            <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-[#9b51e0]/25 text-[#f5c542]">
-              <Sparkles className="h-5 w-5" />
+          <div className="hud-panel w-full max-w-sm p-6 text-center">
+            <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#9b51e0]/30 text-[#f5c542]">
+              <Sparkles className="h-6 w-6" />
             </div>
 
-            <p className="text-[11px] font-bold tracking-widest text-[#f5c542] uppercase">
+            <p className="font-game text-xs font-bold tracking-widest text-[#f5c542] uppercase">
               Gotcha!
             </p>
-            <h3 className="mt-0.5 text-2xl font-extrabold text-white">
+            <h3 className="font-game mt-0.5 text-2xl font-bold text-white">
               {member.stageName} Caught!
             </h3>
-            <p className="mt-0.5 text-xs text-purple-200/80">
+            <p className="mt-0.5 text-xs font-semibold text-purple-200/85">
               {isGoldenFoil
-                ? 'Golden Foil Daily Variant • Tap card to flip'
+                ? 'Golden Foil Variant • Tap card to flip'
                 : 'Photocard unlocked • Tap card to flip'}
             </p>
 
-            {/* Interactive Flipping High-Res Keepsake Photocard */}
             <button
               type="button"
               onClick={() => setRewardCardFlipped((prev) => !prev)}
@@ -1028,7 +1126,7 @@ export function CameraCatchModal({
 
                 <div className="backface-hidden rotate-y-180 holo-border absolute inset-0 rounded-2xl p-[2px] shadow-xl">
                   <div className="flex h-full w-full flex-col justify-between rounded-[14px] bg-gradient-to-b from-[#23113d] to-[#110620] p-3 text-center">
-                    <span className="text-[10px] font-extrabold text-[#f5c542]">
+                    <span className="font-game text-[11px] font-bold text-[#f5c542]">
                       {member.stageName}
                     </span>
                     <p className="text-[10px] leading-snug italic text-purple-100">
@@ -1045,13 +1143,13 @@ export function CameraCatchModal({
                 {unlockedTeams.map((team) => (
                   <div
                     key={team.id}
-                    className="rounded-2xl border border-[#f5c542]/40 bg-[#f5c542]/10 p-3 text-left"
+                    className="rounded-2xl border-2 border-[#f5c542]/55 bg-[#f5c542]/15 p-3 text-left"
                   >
-                    <div className="flex items-center gap-2 text-xs font-bold text-[#f5c542]">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-[#f5c542]">
                       <Award className="h-4 w-4 shrink-0" />
                       <span>Unlocked: {team.name}</span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-purple-100">
+                    <p className="mt-0.5 text-[11px] font-semibold text-purple-100">
                       {team.rewardTitle}
                     </p>
                   </div>
@@ -1064,7 +1162,7 @@ export function CameraCatchModal({
                 type="button"
                 onClick={handleTakeSnapshot}
                 disabled={isCapturing}
-                className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/5 px-3.5 py-3 text-xs font-bold text-white transition hover:bg-white/10"
+                className="btn-game-dark inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-3 text-xs font-bold text-white"
               >
                 <Camera className="h-4 w-4 text-[#f5c542]" />
                 Photo
@@ -1076,7 +1174,7 @@ export function CameraCatchModal({
                     stopAudio();
                     onNextTarget();
                   }}
-                  className="flex-1 rounded-2xl bg-gradient-to-r from-[#9b51e0] to-[#f5c542] py-3 text-sm font-extrabold text-white transition hover:brightness-110 active:scale-95"
+                  className="btn-game-gold font-game flex-1 rounded-2xl py-3 text-sm font-bold"
                 >
                   Hunt Next Target →
                 </button>
@@ -1084,7 +1182,7 @@ export function CameraCatchModal({
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="flex-1 rounded-2xl bg-[#9b51e0] py-3 text-sm font-bold text-white transition hover:brightness-110 active:scale-95"
+                  className="btn-game-purple font-game flex-1 rounded-2xl py-3 text-sm font-bold text-white"
                 >
                   Collect & Continue
                 </button>
@@ -1097,9 +1195,9 @@ export function CameraCatchModal({
       {/* AR Souvenir Photo Preview Sheet */}
       {snapshotDataUrl && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 p-4 backdrop-blur-md sm:items-center">
-          <div className="w-full max-w-sm rounded-3xl border border-white/15 bg-[#160b26] p-4 shadow-2xl">
+          <div className="hud-panel w-full max-w-sm p-4">
             <div className="mb-3 flex items-center justify-between">
-              <h4 className="text-sm font-bold text-white">AR Souvenir Photo</h4>
+              <h4 className="font-game text-sm font-bold text-white">AR Souvenir Photo</h4>
               <button
                 type="button"
                 onClick={() => setSnapshotDataUrl(null)}
@@ -1109,7 +1207,7 @@ export function CameraCatchModal({
               </button>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-white/10 bg-black">
+            <div className="overflow-hidden rounded-2xl border-2 border-white/15 bg-black">
               <img
                 src={snapshotDataUrl}
                 alt={`AR Souvenir with ${member.stageName}`}
@@ -1121,14 +1219,14 @@ export function CameraCatchModal({
               <button
                 type="button"
                 onClick={() => setSnapshotDataUrl(null)}
-                className="flex-1 rounded-xl border border-white/15 bg-white/5 py-2.5 text-xs font-semibold text-purple-100 hover:bg-white/10"
+                className="btn-game-dark flex-1 rounded-xl py-2.5 text-xs font-bold text-purple-100"
               >
                 Close
               </button>
               <button
                 type="button"
                 onClick={handleSaveSnapshotToPhone}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#f5c542] py-2.5 text-xs font-extrabold text-[#0d0618] hover:brightness-105"
+                className="btn-game-gold inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold"
               >
                 <Download className="h-4 w-4" />
                 Save / Share Photo ⬇️

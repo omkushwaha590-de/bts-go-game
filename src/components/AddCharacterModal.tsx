@@ -1,3 +1,5 @@
+
+
 import { useState } from 'react';
 import {
   ImagePlus,
@@ -371,11 +373,10 @@ export function AddCharacterModal({
                   return (
                     <div
                       key={track.trackId}
-                      className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition ${
-                        isSelected
+                      className={`flex items-center justify-between gap-2 rounded-xl border p-2 transition ${isSelected
                           ? 'border-[#f5c542] bg-[#f5c542]/10'
                           : 'border-[#9b51e0]/20 bg-[#0d0618]/70'
-                      }`}
+                        }`}
                     >
                       <button
                         type="button"

@@ -52,6 +52,97 @@ export function unlockAudio(): void {
   unlockAudioContext();
 }
 
+let sfxCtx: AudioContext | null = null;
+
+function getSfxContext(): AudioContext | null {
+  if (typeof window === 'undefined' || mutedState) return null;
+  if (!sfxCtx) {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      sfxCtx = new Ctx();
+    } catch {
+      return null;
+    }
+  }
+  if (sfxCtx.state === 'suspended') {
+    void sfxCtx.resume().catch(() => {});
+  }
+  return sfxCtx;
+}
+
+function synthTone(
+  ctx: AudioContext,
+  freqStart: number,
+  freqEnd: number,
+  durationSec: number,
+  type: OscillatorType = 'triangle',
+  gainVal = 0.14,
+  delaySec = 0
+): void {
+  const now = ctx.currentTime + delaySec;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freqStart, now);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + durationSec);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(gainVal, now + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + durationSec + 0.02);
+}
+
+export function playTapPop(): void {
+  const ctx = getSfxContext();
+  if (!ctx) return;
+  try {
+    synthTone(ctx, 520, 820, 0.06, 'sine', 0.1);
+  } catch {
+    // Ignore
+  }
+}
+
+export function playBallWhoosh(): void {
+  const ctx = getSfxContext();
+  if (!ctx) return;
+  try {
+    synthTone(ctx, 260, 740, 0.22, 'sine', 0.14);
+  } catch {
+    // Ignore
+  }
+}
+
+export function playBallTick(): void {
+  const ctx = getSfxContext();
+  if (!ctx) return;
+  try {
+    synthTone(ctx, 420, 310, 0.07, 'square', 0.08);
+  } catch {
+    // Ignore
+  }
+}
+
+export function playLevelUpFanfare(): void {
+  const ctx = getSfxContext();
+  if (!ctx) return;
+  try {
+    synthTone(ctx, 523.25, 523.25, 0.11, 'triangle', 0.14, 0);
+    synthTone(ctx, 659.25, 659.25, 0.11, 'triangle', 0.14, 0.09);
+    synthTone(ctx, 783.99, 783.99, 0.12, 'triangle', 0.15, 0.18);
+    synthTone(ctx, 1046.5, 1046.5, 0.26, 'triangle', 0.18, 0.28);
+  } catch {
+    // Ignore
+  }
+}
+
 export function stopAudio(): void {
   activePlaybackToken += 1;
 

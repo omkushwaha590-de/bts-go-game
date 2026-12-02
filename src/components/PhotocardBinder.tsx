@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Award, Lock, Pencil, RotateCcw, Sparkles, Trash2, Trophy } from 'lucide-react';
 import type { BtsMember, BtsTeam, CaughtMap, MemberId } from '../data/btsData';
+import { playTapPop } from '../utils/audioPlayer';
 import {
   getMemberPhotoCount,
   resolveMemberPhotoPool,
@@ -20,6 +21,16 @@ interface PhotocardBinderProps {
   onResetProgress: () => void;
 }
 
+interface TiltState {
+  rx: number;
+  ry: number;
+  gx: number;
+  gy: number;
+  active: boolean;
+}
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
 export function PhotocardBinder({
   members,
   teams,
@@ -32,12 +43,12 @@ export function PhotocardBinder({
   onResetProgress,
 }: PhotocardBinderProps) {
   const [flippedIds, setFlippedIds] = useState<Record<string, boolean>>({});
+  const [tiltById, setTiltById] = useState<Record<string, TiltState>>({});
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [randomPhotoByMember, setRandomPhotoByMember] = useState<
     Record<string, string>
   >({});
 
-  // Pick a random photo from each character's IndexedDB + default pool
   useEffect(() => {
     let active = true;
     void Promise.all(
@@ -60,7 +71,38 @@ export function PhotocardBinder({
   }, [members, mediaOverrides]);
 
   const toggleFlip = (id: MemberId) => {
+    playTapPop();
     setFlippedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleCardPointerMove = (
+    id: MemberId,
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const xPct = (e.clientX - rect.left) / rect.width;
+    const yPct = (e.clientY - rect.top) / rect.height;
+    const ry = (xPct - 0.5) * 20;
+    const rx = (0.5 - yPct) * 20;
+
+    setTiltById((prev) => ({
+      ...prev,
+      [id]: {
+        rx,
+        ry,
+        gx: Math.round(xPct * 100),
+        gy: Math.round(yPct * 100),
+        active: true,
+      },
+    }));
+  };
+
+  const handleCardPointerLeave = (id: MemberId) => {
+    setTiltById((prev) => ({
+      ...prev,
+      [id]: { rx: 0, ry: 0, gx: 50, gy: 50, active: false },
+    }));
   };
 
   const formatCatchDate = (isoString: string): string => {
@@ -76,16 +118,21 @@ export function PhotocardBinder({
     }
   };
 
+  const isNewlyCaught = (isoString: string): boolean => {
+    const ts = Date.parse(isoString);
+    return Number.isFinite(ts) && Date.now() - ts < ONE_DAY_MS;
+  };
+
   return (
-    <div className="space-y-6 pb-8">
+    <div className="space-y-6 pb-28">
       {/* 3 Team Badges */}
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
-          <h2 className="flex items-center gap-2 text-sm font-bold tracking-wide text-purple-100 uppercase">
+          <h2 className="font-game flex items-center gap-2 text-sm font-bold tracking-wide text-purple-100 uppercase">
             <Trophy className="h-4 w-4 text-[#f5c542]" />
-            Unit & Group Badges
+            Unit & Group Trophies
           </h2>
-          <span className="text-xs text-purple-300/80">Auto-unlocks</span>
+          <span className="text-xs font-bold text-purple-300/80">Auto-unlocks</span>
         </div>
 
         <div className="space-y-3">
@@ -98,20 +145,20 @@ export function PhotocardBinder({
             return (
               <div
                 key={team.id}
-                className={`rounded-2xl p-[1.5px] transition-all ${
+                className={`rounded-3xl p-[2px] transition-all ${
                   isUnlocked
-                    ? 'holo-border shadow-[0_0_22px_rgba(155,81,224,0.35)]'
-                    : 'bg-[#9b51e0]/20 opacity-60'
+                    ? 'holo-border shadow-[0_0_24px_rgba(155,81,224,0.4)]'
+                    : 'bg-purple-500/20 opacity-65'
                 }`}
               >
-                <div className="rounded-[14.5px] bg-[#1a0d2e] p-3.5">
+                <div className="rounded-[22px] bg-[#1a0d2e] p-3.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
                       <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
                           isUnlocked
-                            ? 'bg-gradient-to-br from-[#9b51e0] to-[#f5c542] text-white'
-                            : 'bg-[#0d0618] text-purple-400/60'
+                            ? 'border-[#f5c542]/60 bg-gradient-to-br from-[#9b51e0] to-[#f5c542] text-white'
+                            : 'border-white/10 bg-[#0d0618] text-purple-400/60'
                         }`}
                       >
                         {isUnlocked ? (
@@ -121,11 +168,13 @@ export function PhotocardBinder({
                         )}
                       </div>
                       <div>
-                        <h3 className="text-sm font-bold text-white">{team.name}</h3>
-                        <p className="text-xs font-semibold text-[#f5c542]">
+                        <h3 className="font-game text-sm font-bold text-white">
+                          {team.name}
+                        </h3>
+                        <p className="text-xs font-extrabold text-[#f5c542]">
                           {team.rewardTitle}
                         </p>
-                        <p className="mt-1 text-xs text-purple-200/80">
+                        <p className="mt-1 text-xs font-semibold text-purple-200/80">
                           {isUnlocked
                             ? team.message
                             : `Collect ${team.requiredIds.length} required members to unlock.`}
@@ -134,10 +183,10 @@ export function PhotocardBinder({
                     </div>
 
                     <span
-                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      className={`font-game shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-bold ${
                         isUnlocked
-                          ? 'bg-[#f5c542]/20 text-[#f5c542]'
-                          : 'bg-[#0d0618] text-purple-300/70'
+                          ? 'border-[#f5c542]/60 bg-[#f5c542]/20 text-[#f5c542]'
+                          : 'border-white/10 bg-[#0d0618] text-purple-300/70'
                       }`}
                     >
                       {caughtInTeam}/{team.requiredIds.length}
@@ -150,14 +199,16 @@ export function PhotocardBinder({
         </div>
       </section>
 
-      {/* Collectible Photocard Grid (7 BTS + Custom Characters) */}
+      {/* Collectible Holographic Photocard Deck */}
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
-          <h2 className="flex items-center gap-2 text-sm font-bold tracking-wide text-purple-100 uppercase">
+          <h2 className="font-game flex items-center gap-2 text-sm font-bold tracking-wide text-purple-100 uppercase">
             <Sparkles className="h-4 w-4 text-[#9b51e0]" />
-            Photocard Binder
+            Photocard Deck
           </h2>
-          <span className="text-xs text-purple-300/80">Tap caught cards to flip</span>
+          <span className="text-xs font-bold text-purple-300/80">
+            Drag to tilt • Tap to flip
+          </span>
         </div>
 
         <div className="grid grid-cols-2 gap-3.5">
@@ -166,19 +217,26 @@ export function PhotocardBinder({
             const isCaught = Boolean(record);
             const isFlipped = Boolean(flippedIds[member.id]);
             const photoPoolCount = getMemberPhotoCount(member, mediaOverrides);
+            const tilt = tiltById[member.id] ?? {
+              rx: 0,
+              ry: 0,
+              gx: 50,
+              gy: 50,
+              active: false,
+            };
 
             if (!isCaught) {
               return (
                 <div
                   key={member.id}
-                  className="relative flex aspect-[3/4] flex-col items-center justify-center rounded-2xl border border-dashed border-[#9b51e0]/30 bg-[#140924] p-4 text-center"
+                  className="relative flex aspect-[3/4] flex-col items-center justify-center rounded-3xl border-2 border-dashed border-purple-400/35 bg-[#140924] p-4 text-center shadow-inner"
                 >
                   <button
                     type="button"
                     onClick={() => onEditCharacterMedia(member)}
                     aria-label={`Edit ${member.stageName} photos and song`}
                     title="Edit Photos / Song"
-                    className="absolute top-2.5 left-2.5 rounded-full bg-white/10 p-1.5 text-purple-200 transition hover:bg-[#9b51e0] hover:text-white"
+                    className="btn-game-dark absolute top-2.5 left-2.5 rounded-full p-1.5 text-purple-200"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
@@ -194,18 +252,23 @@ export function PhotocardBinder({
                     </button>
                   )}
 
-                  <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-full border border-[#9b51e0]/25 bg-[#0d0618] text-2xl font-black text-[#9b51e0]/60">
+                  <div className="font-game mb-2.5 flex h-12 w-12 items-center justify-center rounded-full border-2 border-[#9b51e0]/45 bg-[#0d0618] text-xl font-bold text-[#9b51e0]">
                     ?
                   </div>
-                  <p className="text-sm font-bold text-purple-300/60">
-                    {member.stageName}
+                  <p className="font-game text-[10px] font-bold tracking-widest text-[#f5c542] uppercase">
+                    SIGNAL ENCRYPTED
                   </p>
-                  <p className="mt-0.5 text-[11px] text-purple-400/50">
-                    Undiscovered
+                  <p className="mt-1 line-clamp-2 text-[11px] font-semibold italic text-purple-200/75">
+                    “{member.clue}”
+                  </p>
+                  <p className="mt-1.5 text-[10px] font-bold text-purple-400/70">
+                    Follow the map clue
                   </p>
                 </div>
               );
             }
+
+            const showNewBadge = record ? isNewlyCaught(record.caughtAt) : false;
 
             return (
               <div key={member.id} className="relative aspect-[3/4] w-full">
@@ -217,7 +280,7 @@ export function PhotocardBinder({
                   }}
                   aria-label={`Edit ${member.stageName} photos and song`}
                   title="Edit Photos / Song"
-                  className="absolute top-2.5 left-2.5 z-20 rounded-full bg-black/65 p-1.5 text-purple-100 backdrop-blur-sm transition hover:bg-[#9b51e0]"
+                  className="btn-game-dark absolute top-2.5 left-2.5 z-20 rounded-full p-1.5 text-purple-100"
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -239,37 +302,61 @@ export function PhotocardBinder({
                 <button
                   type="button"
                   onClick={() => toggleFlip(member.id)}
-                  className="perspective-1000 group h-full w-full text-left focus:outline-none"
+                  onPointerMove={(e) => handleCardPointerMove(member.id, e)}
+                  onPointerLeave={() => handleCardPointerLeave(member.id)}
+                  className="perspective-1000 group h-full w-full touch-pan-y text-left focus:outline-none"
                   aria-label={`${member.stageName} photocard, tap to flip`}
                 >
                   <div
-                    className={`transform-style-3d relative h-full w-full transition-transform duration-500 ${
-                      isFlipped ? 'rotate-y-180' : ''
-                    }`}
+                    className="transform-style-3d relative h-full w-full transition-transform duration-200 ease-out"
+                    style={{
+                      transform: `rotateX(${tilt.rx}deg) rotateY(${
+                        isFlipped ? 180 + tilt.ry : tilt.ry
+                      }deg)`,
+                    }}
                   >
                     {/* Front of Photocard */}
-                    <div className="backface-hidden holo-border absolute inset-0 rounded-2xl p-[2px] shadow-[0_8px_24px_rgba(155,81,224,0.28)]">
-                      <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[14px] bg-[#1a0d2e]">
+                    <div className="backface-hidden holo-border absolute inset-0 rounded-3xl p-[2.5px] shadow-[0_10px_28px_rgba(155,81,224,0.35)]">
+                      <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[21.5px] bg-[#1a0d2e]">
                         <MemberAvatar
                           member={member}
                           srcOverride={randomPhotoByMember[member.id]}
                           size="card"
                           className="h-full w-full flex-1"
                         />
-                        {photoPoolCount > 1 && (
-                          <span className="absolute top-2.5 right-2.5 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-bold text-[#f5c542] backdrop-blur-sm">
-                            {photoPoolCount} photos
-                          </span>
-                        )}
+
+                        {/* Moving Rainbow Holographic Foil Glare */}
+                        <div
+                          className="pointer-events-none absolute inset-0 transition-opacity duration-200"
+                          style={{
+                            opacity: tilt.active ? 0.55 : 0.18,
+                            background: `radial-gradient(circle at ${tilt.gx}% ${tilt.gy}%, rgba(255,255,255,0.55), rgba(245,197,66,0.22) 25%, rgba(155,81,224,0.2) 50%, transparent 72%)`,
+                            mixBlendMode: 'overlay',
+                          }}
+                        />
+
+                        <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1">
+                          {showNewBadge && (
+                            <span className="font-game rounded-full border border-white/60 bg-gradient-to-r from-[#f5c542] to-amber-500 px-2 py-0.5 text-[9px] font-bold text-[#1a0d2e] shadow">
+                              NEW!
+                            </span>
+                          )}
+                          {photoPoolCount > 1 && (
+                            <span className="rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-bold text-[#f5c542] backdrop-blur-sm">
+                              {photoPoolCount} photos
+                            </span>
+                          )}
+                        </div>
+
                         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0d0618] via-[#0d0618]/85 to-transparent px-3 pt-8 pb-2.5">
-                          <p className="text-sm font-extrabold text-white">
+                          <p className="font-game text-sm font-bold text-white">
                             {member.stageName}
                           </p>
-                          <p className="text-[10px] font-semibold text-[#f5c542]">
+                          <p className="text-[10px] font-extrabold text-[#f5c542]">
                             {member.title}
                           </p>
                           {record && (
-                            <p className="mt-0.5 text-[9px] text-purple-200/75">
+                            <p className="mt-0.5 text-[9px] font-semibold text-purple-200/75">
                               {formatCatchDate(record.caughtAt)}
                             </p>
                           )}
@@ -278,25 +365,25 @@ export function PhotocardBinder({
                     </div>
 
                     {/* Back of Photocard */}
-                    <div className="backface-hidden rotate-y-180 holo-border absolute inset-0 rounded-2xl p-[2px] shadow-[0_8px_24px_rgba(245,197,66,0.25)]">
-                      <div className="flex h-full w-full flex-col justify-between rounded-[14px] bg-gradient-to-b from-[#23113d] to-[#110620] p-3.5 pt-10">
+                    <div className="backface-hidden rotate-y-180 holo-border absolute inset-0 rounded-3xl p-[2.5px] shadow-[0_10px_28px_rgba(245,197,66,0.3)]">
+                      <div className="flex h-full w-full flex-col justify-between rounded-[21.5px] bg-gradient-to-b from-[#23113d] to-[#110620] p-3.5 pt-10">
                         <div>
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-[#f5c542]">
+                            <span className="font-game text-xs font-bold text-[#f5c542]">
                               {member.stageName}
                             </span>
                             <span className="text-[10px] text-purple-300">💜</span>
                           </div>
-                          <p className="mt-2 text-xs leading-relaxed italic text-purple-100">
+                          <p className="mt-2 text-xs leading-relaxed font-semibold italic text-purple-100">
                             “{member.quote}”
                           </p>
                         </div>
 
-                        <div className="rounded-xl border border-[#9b51e0]/30 bg-[#0d0618]/70 p-2">
-                          <p className="text-[9px] font-semibold tracking-wider text-[#f5c542] uppercase">
+                        <div className="rounded-xl border border-[#9b51e0]/40 bg-[#0d0618]/75 p-2">
+                          <p className="font-game text-[9px] font-bold tracking-wider text-[#f5c542] uppercase">
                             ARMY Note
                           </p>
-                          <p className="mt-0.5 line-clamp-3 text-[11px] text-purple-100">
+                          <p className="mt-0.5 line-clamp-3 text-[11px] font-semibold text-purple-100">
                             {friendshipNote}
                           </p>
                         </div>
@@ -311,12 +398,12 @@ export function PhotocardBinder({
       </section>
 
       {/* Customizable Friendship Note */}
-      <section className="rounded-2xl border border-[#9b51e0]/25 bg-[#1a0d2e]/85 p-4">
+      <section className="hud-panel p-4">
         <label
           htmlFor="friendship-note-input"
-          className="block text-xs font-bold tracking-wide text-[#f5c542] uppercase"
+          className="font-game block text-xs font-bold tracking-wide text-[#f5c542] uppercase"
         >
-          Custom Friendship Note (Shown on Photocard Backs & OT7 Finale)
+          Custom Friendship Note
         </label>
         <input
           id="friendship-note-input"
@@ -325,7 +412,7 @@ export function PhotocardBinder({
           value={friendshipNote}
           onChange={(e) => onUpdateFriendshipNote(e.target.value)}
           placeholder="Borahae forever! Best ARMY adventure ever 💜"
-          className="mt-2 w-full rounded-xl border border-[#9b51e0]/35 bg-[#0d0618] px-3 py-2 text-xs text-white placeholder-purple-400/50 focus:border-[#f5c542] focus:outline-none"
+          className="mt-2 w-full rounded-xl border-2 border-purple-400/35 bg-[#0d0618] px-3 py-2 text-xs font-semibold text-white placeholder-purple-400/50 focus:border-[#f5c542] focus:outline-none"
         />
       </section>
 
@@ -334,7 +421,7 @@ export function PhotocardBinder({
         <button
           type="button"
           onClick={() => setShowResetConfirm(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
+          className="btn-game-dark inline-flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold text-rose-300"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           Reset Game Progress
@@ -348,16 +435,18 @@ export function PhotocardBinder({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xs rounded-2xl border border-rose-500/40 bg-[#1a0d2e] p-5 text-center shadow-2xl">
-            <h3 className="text-base font-bold text-white">Reset Progress?</h3>
-            <p className="mt-1.5 text-xs text-purple-200/80">
+          <div className="hud-panel w-full max-w-xs p-5 text-center">
+            <h3 className="font-game text-base font-bold text-white">
+              Reset Progress?
+            </h3>
+            <p className="mt-1.5 text-xs font-semibold text-purple-200/80">
               This will clear all caught members and unlocked team badges. Custom characters, photos, and GPS spots will be kept.
             </p>
             <div className="mt-4 flex gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowResetConfirm(false)}
-                className="flex-1 rounded-xl border border-[#9b51e0]/30 bg-[#0d0618] py-2 text-xs font-semibold text-purple-200"
+                className="btn-game-dark flex-1 rounded-xl py-2 text-xs font-bold text-purple-200"
               >
                 Cancel
               </button>
@@ -368,7 +457,7 @@ export function PhotocardBinder({
                   setFlippedIds({});
                   setShowResetConfirm(false);
                 }}
-                className="flex-1 rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-500"
+                className="flex-1 rounded-xl border-b-4 border-rose-900 bg-rose-600 py-2 text-xs font-extrabold text-white active:translate-y-1 active:border-b-0"
               >
                 Reset
               </button>

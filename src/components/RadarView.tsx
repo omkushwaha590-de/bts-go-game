@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   Bell,
   BellOff,
@@ -6,14 +8,15 @@ import {
   CheckCircle2,
   Clock,
   Compass,
+  Crosshair,
   MapPin,
   Navigation,
   Pencil,
-  Radio,
   Sparkles,
   Sun,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   BtsMember,
@@ -23,7 +26,7 @@ import type {
   MemberId,
 } from '../data/btsData';
 import { CATCH_RADIUS_METERS } from '../data/btsData';
-import { unlockAudio } from '../utils/audioPlayer';
+import { playTapPop, unlockAudio } from '../utils/audioPlayer';
 import {
   getMemberAudioPath,
   resolveMemberPhotoPool,
@@ -42,7 +45,6 @@ import {
 import type { NotificationPermissionState } from '../utils/notifications';
 import { getThermalZone, type ThermalZone } from '../utils/proximityFeedback';
 import { CameraCatchModal } from './CameraCatchModal';
-import { MemberAvatar } from './MemberAvatar';
 
 export interface UserCoordinates {
   lat: number;
@@ -66,17 +68,21 @@ interface RadarViewProps {
   wakeLockSupported: boolean;
   notificationPermission: NotificationPermissionState;
   dailySpawn: DailyMysterySpawn | null;
+  drawerOpen: boolean;
+  onCloseDrawer: () => void;
+  onToggleDemoMode: () => void;
   onTogglePing: () => void;
   onToggleWakeLock: () => void;
   onRequestNotifications: () => void;
-  onCatchMember: (memberId: MemberId) => BtsTeam[];
-  onCatchDailySpawn: (memberId: MemberId) => BtsTeam[];
+  onCatchMember: (memberId: MemberId, bonusXp?: number) => BtsTeam[];
+  onCatchDailySpawn: (memberId: MemberId, bonusXp?: number) => BtsTeam[];
   onEditCharacterMedia: (member: BtsMember) => void;
   onSetMemberSpot: (memberId: MemberId) => void;
   onScatterNearby: () => void;
 }
 
-interface MemberWithDistance {
+interface SignalPinItem {
+  key: string;
   member: BtsMember;
   lat: number;
   lng: number;
@@ -84,96 +90,31 @@ interface MemberWithDistance {
   compass: string | null;
   isCaught: boolean;
   isWithinRange: boolean;
+  isDaily: boolean;
+  isGoldenFoil: boolean;
 }
 
-const THERMAL_THEMES: Record<
+const THERMAL_LABELS: Record<
   ThermalZone,
-  {
-    color: string;
-    pulseDuration: string;
-    label: string;
-    badgeBg: string;
-    badgeText: string;
-  }
+  { text: string; badgeClass: string }
 > = {
   cold: {
-    color: '#6366f1',
-    pulseDuration: '3s',
-    label: '❄️ Signal Faint',
-    badgeBg: 'bg-indigo-500/15 border-indigo-400/35',
-    badgeText: 'text-indigo-200',
+    text: '❄️ Cold',
+    badgeClass: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50',
   },
   warm: {
-    color: '#9b51e0',
-    pulseDuration: '1.5s',
-    label: '💜 Getting Closer',
-    badgeBg: 'bg-[#9b51e0]/20 border-[#9b51e0]/45',
-    badgeText: 'text-purple-100',
+    text: '💜 Warm',
+    badgeClass: 'bg-[#9b51e0]/25 text-purple-100 border-[#9b51e0]/60',
   },
   hot: {
-    color: '#ec4899',
-    pulseDuration: '0.8s',
-    label: '🔥 Very Close!',
-    badgeBg: 'bg-pink-500/20 border-pink-400/45',
-    badgeText: 'text-pink-200',
+    text: '🔥 Burning Hot',
+    badgeClass: 'bg-pink-500/25 text-pink-200 border-pink-400/60',
   },
   in_range: {
-    color: '#f5c542',
-    pulseDuration: '0.55s',
-    label: '✨ IN RANGE — CATCH NOW!',
-    badgeBg: 'bg-[#f5c542]/20 border-[#f5c542]/60',
-    badgeText: 'text-[#f5c542]',
+    text: '✨ In Catch Range!',
+    badgeClass: 'bg-[#f5c542]/20 text-[#f5c542] border-[#f5c542]/70',
   },
 };
-
-function DistanceProgressRing({ distanceMeters }: { distanceMeters: number }) {
-  const clamped = Math.max(0, Math.min(60, distanceMeters));
-  const progress =
-    clamped <= CATCH_RADIUS_METERS
-      ? 1
-      : (60 - clamped) / (60 - CATCH_RADIUS_METERS);
-  const radius = 14;
-  const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference * (1 - progress);
-  const inRange = distanceMeters <= CATCH_RADIUS_METERS;
-
-  return (
-    <div
-      className="relative flex h-9 w-9 shrink-0 items-center justify-center"
-      title={`0m–${CATCH_RADIUS_METERS}m encounter ring`}
-    >
-      <svg className="h-9 w-9 -rotate-90" viewBox="0 0 36 36">
-        <circle
-          cx="18"
-          cy="18"
-          r={radius}
-          fill="none"
-          stroke="rgba(255, 255, 255, 0.1)"
-          strokeWidth="2.5"
-        />
-        <circle
-          cx="18"
-          cy="18"
-          r={radius}
-          fill="none"
-          stroke={inRange ? '#f5c542' : '#9b51e0'}
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={strokeDashoffset}
-          className="transition-all duration-300"
-        />
-      </svg>
-      <span
-        className={`absolute text-[9px] font-bold tabular-nums ${
-          inRange ? 'text-[#f5c542]' : 'text-purple-100'
-        }`}
-      >
-        {Math.round(distanceMeters)}m
-      </span>
-    </div>
-  );
-}
 
 export function RadarView({
   members,
@@ -189,6 +130,9 @@ export function RadarView({
   wakeLockSupported,
   notificationPermission,
   dailySpawn,
+  drawerOpen,
+  onCloseDrawer,
+  onToggleDemoMode,
   onTogglePing,
   onToggleWakeLock,
   onRequestNotifications,
@@ -198,6 +142,19 @@ export function RadarView({
   onSetMemberSpot,
   onScatterNearby,
 }: RadarViewProps) {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const playerMarkerRef = useRef<L.Marker | null>(null);
+  const catchCircleRef = useRef<L.Circle | null>(null);
+  const trailPolylineRef = useRef<L.Polyline | null>(null);
+  const signalLayerRef = useRef<L.LayerGroup | null>(null);
+  const hasCenteredMapRef = useRef(false);
+
+  const [walkingTrail, setWalkingTrail] = useState<[number, number][]>([]);
+  const [selectedPinKey, setSelectedPinKey] = useState<string | null>(null);
+  const [justSetSpotId, setJustSetSpotId] = useState<MemberId | null>(null);
+  const [countdown, setCountdown] = useState<string>(() => getTimeUntilMidnight());
+
   const [encounterTarget, setEncounterTarget] = useState<{
     member: BtsMember;
     photoPool: string[];
@@ -205,32 +162,6 @@ export function RadarView({
     isGoldenFoil: boolean;
     targetBearing: number;
   } | null>(null);
-  const [justSetSpotId, setJustSetSpotId] = useState<MemberId | null>(null);
-  const [countdown, setCountdown] = useState<string>(() => getTimeUntilMidnight());
-
-  const handleStartEncounter = async (
-    member: BtsMember,
-    options: { isDaily: boolean; isGoldenFoil: boolean; targetBearing: number }
-  ) => {
-    // Unlock audio & iOS compass permission directly inside user tap
-    unlockAudio();
-    const DOE =
-      typeof DeviceOrientationEvent !== 'undefined'
-        ? (DeviceOrientationEvent as unknown as {
-            requestPermission?: () => Promise<string>;
-          })
-        : null;
-    if (typeof DOE?.requestPermission === 'function') {
-      void DOE.requestPermission().catch(() => {});
-    }
-
-    const pool = await resolveMemberPhotoPool(member, mediaOverrides);
-    setEncounterTarget({
-      member,
-      photoPool: pool,
-      ...options,
-    });
-  };
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -239,8 +170,25 @@ export function RadarView({
     return () => window.clearInterval(id);
   }, []);
 
-  const enrichedMembers = useMemo<MemberWithDistance[]>(() => {
-    const list = members.map((member) => {
+  useEffect(() => {
+    if (!userLocation) return;
+    setWalkingTrail((prev) => {
+      const last = prev[prev.length - 1];
+      if (last) {
+        const moved = calculateDistanceMeters(
+          last[0],
+          last[1],
+          userLocation.lat,
+          userLocation.lng
+        );
+        if (moved < 3) return prev;
+      }
+      return [...prev.slice(-120), [userLocation.lat, userLocation.lng]];
+    });
+  }, [userLocation]);
+
+  const signalItems = useMemo<SignalPinItem[]>(() => {
+    const items: SignalPinItem[] = members.map((member) => {
       const override = customCoords[member.id];
       const lat = override ? override.lat : member.lat;
       const lng = override ? override.lng : member.lng;
@@ -248,7 +196,6 @@ export function RadarView({
 
       let distanceMeters: number | null = null;
       let compass: string | null = null;
-
       if (userLocation) {
         distanceMeters = calculateDistanceMeters(
           userLocation.lat,
@@ -256,75 +203,258 @@ export function RadarView({
           lat,
           lng
         );
-        const bearing = calculateBearingDegrees(
-          userLocation.lat,
-          userLocation.lng,
-          lat,
-          lng
+        compass = getCompassDirection(
+          calculateBearingDegrees(userLocation.lat, userLocation.lng, lat, lng)
         );
-        compass = getCompassDirection(bearing);
       }
 
-      const isWithinRange =
-        distanceMeters !== null && distanceMeters <= CATCH_RADIUS_METERS;
-
       return {
+        key: member.id,
         member,
         lat,
         lng,
         distanceMeters,
         compass,
         isCaught,
-        isWithinRange,
+        isWithinRange:
+          distanceMeters !== null && distanceMeters <= CATCH_RADIUS_METERS,
+        isDaily: false,
+        isGoldenFoil: false,
       };
     });
 
-    return list.sort((a, b) => {
+    if (dailySpawn && !dailySpawn.caught) {
+      const dailyMember = members.find((m) => m.id === dailySpawn.memberId);
+      if (dailyMember) {
+        let distanceMeters: number | null = null;
+        let compass: string | null = null;
+        if (userLocation) {
+          distanceMeters = calculateDistanceMeters(
+            userLocation.lat,
+            userLocation.lng,
+            dailySpawn.lat,
+            dailySpawn.lng
+          );
+          compass = getCompassDirection(
+            calculateBearingDegrees(
+              userLocation.lat,
+              userLocation.lng,
+              dailySpawn.lat,
+              dailySpawn.lng
+            )
+          );
+        }
+
+        items.unshift({
+          key: `daily-${dailyMember.id}`,
+          member: dailyMember,
+          lat: dailySpawn.lat,
+          lng: dailySpawn.lng,
+          distanceMeters,
+          compass,
+          isCaught: false,
+          isWithinRange:
+            distanceMeters !== null && distanceMeters <= CATCH_RADIUS_METERS,
+          isDaily: true,
+          isGoldenFoil: dailySpawn.isGoldenFoil,
+        });
+      }
+    }
+
+    return items.sort((a, b) => {
       if (a.distanceMeters !== null && b.distanceMeters !== null) {
         return a.distanceMeters - b.distanceMeters;
       }
-      if (a.distanceMeters !== null) return -1;
-      if (b.distanceMeters !== null) return 1;
       return 0;
     });
-  }, [members, customCoords, userLocation, caughtMap]);
+  }, [members, customCoords, caughtMap, userLocation, dailySpawn]);
 
-  const nearestUncaught = useMemo(
-    () => enrichedMembers.find((item) => !item.isCaught) ?? null,
-    [enrichedMembers]
+  const selectedPin = useMemo(
+    () => signalItems.find((item) => item.key === selectedPinKey) ?? null,
+    [signalItems, selectedPinKey]
   );
 
-  const dailyMember = useMemo(() => {
-    if (!dailySpawn) return null;
-    return members.find((m) => m.id === dailySpawn.memberId) ?? null;
-  }, [dailySpawn, members]);
+  // Initialize Full-Bleed Leaflet Dark Treasure Map
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
 
-  const dailyDistance = useMemo(() => {
-    if (!dailySpawn || !userLocation) return null;
-    return calculateDistanceMeters(
-      userLocation.lat,
-      userLocation.lng,
-      dailySpawn.lat,
-      dailySpawn.lng
-    );
-  }, [dailySpawn, userLocation]);
+    const initialCenter: [number, number] = userLocation
+      ? [userLocation.lat, userLocation.lng]
+      : [23.0225, 72.5714];
 
-  const nearestDistanceForThermal = useMemo(() => {
-    const candidates: number[] = [];
-    if (nearestUncaught?.distanceMeters !== null && nearestUncaught?.distanceMeters !== undefined) {
-      candidates.push(nearestUncaught.distanceMeters);
+    const map = L.map(mapContainerRef.current, {
+      center: initialCenter,
+      zoom: 18,
+      zoomControl: false,
+      attributionControl: false,
+    });
+
+    L.tileLayer(
+      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      {
+        maxZoom: 20,
+        subdomains: 'abcd',
+      }
+    ).addTo(map);
+
+    signalLayerRef.current = L.layerGroup().addTo(map);
+    mapRef.current = map;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      playerMarkerRef.current = null;
+      catchCircleRef.current = null;
+      trailPolylineRef.current = null;
+      signalLayerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !userLocation) return;
+
+    const pos: [number, number] = [userLocation.lat, userLocation.lng];
+
+    if (!hasCenteredMapRef.current) {
+      map.setView(pos, 18);
+      hasCenteredMapRef.current = true;
     }
-    if (dailySpawn && !dailySpawn.caught && dailyDistance !== null) {
-      candidates.push(dailyDistance);
-    }
-    if (candidates.length === 0) return null;
-    return Math.min(...candidates);
-  }, [nearestUncaught, dailySpawn, dailyDistance]);
 
-  const thermalZone = getThermalZone(nearestDistanceForThermal);
-  const thermal = THERMAL_THEMES[thermalZone];
+    if (!playerMarkerRef.current) {
+      const playerIcon = L.divIcon({
+        className: 'army-div-icon',
+        iconSize: [32, 32],
+        iconAnchor: [16, 16],
+        html: `<div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;">
+          <span style="position:absolute;inset:0;border-radius:9999px;background:rgba(155,81,224,0.45);animation:radarPulse 2s infinite;"></span>
+          <span style="width:16px;height:16px;border-radius:9999px;background:linear-gradient(180deg,#ffe066,#f59e0b);border:2.5px solid #ffffff;box-shadow:0 0 14px #9b51e0;"></span>
+        </div>`,
+      });
+      playerMarkerRef.current = L.marker(pos, { icon: playerIcon, zIndexOffset: 500 }).addTo(map);
+    } else {
+      playerMarkerRef.current.setLatLng(pos);
+    }
+
+    if (!catchCircleRef.current) {
+      catchCircleRef.current = L.circle(pos, {
+        radius: CATCH_RADIUS_METERS,
+        color: '#f5c542',
+        weight: 2,
+        dashArray: '5, 6',
+        fillColor: '#9b51e0',
+        fillOpacity: 0.16,
+      }).addTo(map);
+    } else {
+      catchCircleRef.current.setLatLng(pos);
+    }
+
+    if (walkingTrail.length > 1) {
+      if (!trailPolylineRef.current) {
+        trailPolylineRef.current = L.polyline(walkingTrail, {
+          color: '#c084fc',
+          weight: 3.5,
+          opacity: 0.9,
+          dashArray: '4, 8',
+        }).addTo(map);
+      } else {
+        trailPolylineRef.current.setLatLngs(walkingTrail);
+      }
+    }
+  }, [userLocation, walkingTrail]);
+
+  // Custom Animated Game Map Markers (Swirling Vortex + Floating Crystals)
+  useEffect(() => {
+    const layer = signalLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+
+    for (const item of signalItems) {
+      const isSelected = item.key === selectedPinKey;
+      let html = '';
+
+      if (item.isCaught) {
+        html = `<div style="width:32px;height:32px;border-radius:9999px;background:rgba(16,185,129,0.25);border:2px solid #34d399;display:flex;align-items:center;justify-content:center;color:#6ee7b7;font-size:13px;font-weight:900;box-shadow:0 0 12px rgba(16,185,129,0.45);">✓</div>`;
+      } else if (item.isDaily || item.isWithinRange) {
+        html = `<div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;transform:scale(${
+          isSelected ? 1.15 : 1
+        });">
+          <span style="position:absolute;inset:0;border-radius:9999px;border:2.5px dashed #f5c542;animation:vortexSpin 5s linear infinite;box-shadow:0 0 18px #f5c542;"></span>
+          <span style="width:30px;height:30px;border-radius:9999px;background:linear-gradient(180deg,#ffe066,#9b51e0);border:2px solid #ffffff;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;color:#1a0d2e;">${
+            item.isDaily ? '✨' : '!'
+          }</span>
+        </div>`;
+      } else {
+        html = `<div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;transform:scale(${
+          isSelected ? 1.15 : 1
+        });">
+          <span style="position:absolute;inset:2px;border-radius:9999px;border:2px dashed #c084fc;animation:vortexSpin 7s linear infinite;opacity:0.8;"></span>
+          <span style="width:28px;height:28px;border-radius:9999px;background:radial-gradient(circle,#7c3aed,#1a0d2e);border:2px solid #c084fc;display:flex;align-items:center;justify-content:center;color:#f5c542;font-size:13px;font-weight:900;box-shadow:0 0 14px rgba(155,81,224,0.75);">?</span>
+        </div>`;
+      }
+
+      const icon = L.divIcon({
+        className: 'army-div-icon',
+        iconSize: [44, 44],
+        iconAnchor: [22, 22],
+        html,
+      });
+
+      const marker = L.marker([item.lat, item.lng], { icon });
+      marker.on('click', () => {
+        playTapPop();
+        setSelectedPinKey(item.key);
+      });
+      marker.addTo(layer);
+    }
+  }, [signalItems, selectedPinKey]);
+
+  const handleStartEncounter = async (item: SignalPinItem) => {
+    unlockAudio();
+    playTapPop();
+    const DOE =
+      typeof DeviceOrientationEvent !== 'undefined'
+        ? (DeviceOrientationEvent as unknown as {
+          requestPermission?: () => Promise<string>;
+        })
+        : null;
+    if (typeof DOE?.requestPermission === 'function') {
+      void DOE.requestPermission().catch(() => { });
+    }
+
+    const pool = await resolveMemberPhotoPool(item.member, mediaOverrides);
+    const bearing =
+      demoMode ||
+        item.isDaily ||
+        userLocation === null ||
+        (item.distanceMeters !== null && item.distanceMeters <= CATCH_RADIUS_METERS)
+        ? Math.floor(Math.random() * 360)
+        : calculateBearingDegrees(
+          userLocation.lat,
+          userLocation.lng,
+          item.lat,
+          item.lng
+        );
+
+    setEncounterTarget({
+      member: item.member,
+      photoPool: pool,
+      isDaily: item.isDaily,
+      isGoldenFoil: item.isGoldenFoil,
+      targetBearing: bearing,
+    });
+  };
+
+  const handleCenterMap = () => {
+    if (!mapRef.current || !userLocation) return;
+    playTapPop();
+    mapRef.current.setView([userLocation.lat, userLocation.lng], 18, {
+      animate: true,
+    });
+  };
 
   const handleSetSpot = (memberId: MemberId) => {
+    playTapPop();
     onSetMemberSpot(memberId);
     setJustSetSpotId(memberId);
     window.setTimeout(() => {
@@ -333,472 +463,344 @@ export function RadarView({
   };
 
   return (
-    <div className="space-y-4 pb-6">
-      {/* Compact GPS & Utility Controls */}
-      <div className="rounded-2xl border border-white/10 bg-[#160b26]/90 px-3.5 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                gpsStatus === 'active'
-                  ? 'bg-emerald-400'
-                  : gpsStatus === 'loading'
-                    ? 'animate-pulse bg-[#f5c542]'
-                    : 'bg-rose-500'
-              }`}
-            />
-            <span className="truncate text-xs font-medium text-purple-100">
-              {gpsStatus === 'active' && userLocation
-                ? 'GPS Locked'
-                : gpsStatus === 'loading'
-                  ? 'Acquiring GPS signal...'
-                  : gpsStatus === 'unsupported'
-                    ? 'Geolocation unsupported'
-                    : gpsError || 'GPS permission denied'}
-            </span>
-            {gpsStatus === 'active' && userLocation && (
-              <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 tabular-nums">
-                GPS ±{Math.round(userLocation.accuracy ?? 0)}m
-              </span>
-            )}
-          </div>
+    <div className="relative h-dvh w-full overflow-hidden bg-[#0d0618]">
+      {/* Full-Bleed 100% Viewport Dark Treasure Map */}
+      <div ref={mapContainerRef} className="h-full w-full" />
 
+      {/* Subtle Floating GPS & Mystery Status Pills below Top Game HUD */}
+      <div className="pointer-events-none absolute inset-x-3 top-[78px] z-[400] flex items-center justify-between gap-2">
+        <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-purple-400/40 bg-[#140924]/85 px-2.5 py-1 text-[10px] font-extrabold text-purple-100 shadow-lg backdrop-blur-md">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              gpsStatus === 'active'
+                ? 'bg-emerald-400'
+                : gpsStatus === 'loading'
+                  ? 'animate-pulse bg-[#f5c542]'
+                  : 'bg-rose-500'
+            }`}
+          />
+          <span>
+            {gpsStatus === 'active' && userLocation
+              ? `GPS ±${Math.round(userLocation.accuracy ?? 0)}m`
+              : gpsStatus === 'loading'
+                ? 'Scanning GPS...'
+                : gpsError || 'GPS Off'}
+          </span>
           {demoMode && (
-            <span className="shrink-0 rounded-md bg-[#f5c542]/15 px-2 py-0.5 text-[10px] font-bold text-[#f5c542] uppercase">
-              Couch Mode
+            <span className="rounded bg-[#f5c542]/20 px-1.5 py-0.5 text-[9px] text-[#f5c542]">
+              COUCH
             </span>
           )}
         </div>
 
-        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-white/10 pt-2.5">
-          {notificationPermission !== 'unsupported' && (
-            <button
-              type="button"
-              onClick={onRequestNotifications}
-              disabled={notificationPermission === 'granted'}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-                notificationPermission === 'granted'
-                  ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300'
-                  : notificationPermission === 'denied'
-                    ? 'border-rose-400/30 bg-rose-500/10 text-rose-300'
-                    : 'border-white/15 bg-white/5 text-purple-100 hover:bg-white/10'
-              }`}
-            >
-              {notificationPermission === 'denied' ? (
-                <BellOff className="h-3 w-3" />
-              ) : (
-                <Bell className="h-3 w-3 text-[#f5c542]" />
-              )}
-              {notificationPermission === 'granted'
-                ? 'Alerts On'
-                : notificationPermission === 'denied'
-                  ? 'Alerts Blocked'
-                  : 'Enable Alerts 🔔'}
-            </button>
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          {dailySpawn && !dailySpawn.caught && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#f5c542]/50 bg-[#140924]/85 px-2.5 py-1 text-[10px] font-extrabold text-[#f5c542] tabular-nums shadow-lg backdrop-blur-md">
+              <Clock className="h-3 w-3" />
+              {countdown}
+            </span>
           )}
-
-          <button
-            type="button"
-            onClick={onTogglePing}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-              pingEnabled
-                ? 'border-[#9b51e0]/50 bg-[#9b51e0]/20 text-purple-100'
-                : 'border-white/10 bg-white/5 text-purple-300/60'
-            }`}
-          >
-            {pingEnabled ? (
-              <Volume2 className="h-3 w-3 text-[#f5c542]" />
-            ) : (
-              <VolumeX className="h-3 w-3" />
-            )}
-            Radar Ping: {pingEnabled ? 'ON' : 'OFF'}
-          </button>
-
-          {wakeLockSupported && (
+          {userLocation && (
             <button
               type="button"
-              onClick={onToggleWakeLock}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-                wakeLockEnabled
-                  ? 'border-[#f5c542]/45 bg-[#f5c542]/15 text-[#f5c542]'
-                  : 'border-white/10 bg-white/5 text-purple-200/80 hover:bg-white/10'
-              }`}
+              onClick={handleCenterMap}
+              aria-label="Center map on my location"
+              className="btn-game-dark flex h-8 w-8 items-center justify-center rounded-full text-[#f5c542]"
             >
-              <Sun className="h-3 w-3" />
-              {wakeLockEnabled ? 'Screen Awake: ON' : 'Keep Screen Awake'}
-            </button>
-          )}
-
-          {gpsStatus === 'active' && userLocation && (
-            <button
-              type="button"
-              onClick={onScatterNearby}
-              className="ml-auto rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-purple-100 transition hover:bg-white/10"
-            >
-              Respawn Nearby
+              <Crosshair className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
       </div>
 
-      {/* Daily Mystery Signal Card */}
-      {dailySpawn && dailyMember && (
-        <section
-          className={`rounded-2xl border p-3.5 transition-all ${
-            dailySpawn.caught
-              ? 'border-emerald-400/25 bg-[#160b26]/70'
-              : dailySpawn.isGoldenFoil
-                ? 'border-[#f5c542]/70 bg-gradient-to-br from-[#281642] to-[#160b26] shadow-[0_8px_28px_rgba(245,197,66,0.16)]'
-                : 'border-[#f5c542]/40 bg-[#1a0d2e]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-[#f5c542]" />
-              <span className="text-xs font-extrabold tracking-wide text-[#f5c542] uppercase">
-                {dailySpawn.caught
-                  ? 'Daily Mystery Claimed'
-                  : 'Mystery Signal Active!'}
-              </span>
-            </div>
+      {/* Selected Mystery Signal Treasure Clue Card */}
+      {selectedPin && (
+        <div className="absolute inset-x-3 bottom-28 z-[400]">
+          {(() => {
+            const canRevealIdentity =
+              selectedPin.isCaught || selectedPin.isWithinRange || demoMode;
+            const zone = getThermalZone(selectedPin.distanceMeters);
+            const thermal = THERMAL_LABELS[zone];
+            const canLaunchAr =
+              selectedPin.isCaught || selectedPin.isWithinRange || demoMode;
 
-            <span className="inline-flex items-center gap-1 rounded-md bg-black/35 px-2 py-0.5 text-[10px] font-semibold text-purple-200 tabular-nums">
-              <Clock className="h-3 w-3 text-[#f5c542]" />
-              Resets in {countdown}
-            </span>
-          </div>
-
-          <div className="mt-3 flex items-center gap-3">
-            <div
-              className={`h-12 w-12 shrink-0 overflow-hidden rounded-xl border ${
-                dailySpawn.isGoldenFoil ? 'border-[#f5c542]' : 'border-white/20'
-              }`}
-            >
-              <MemberAvatar
-                member={dailyMember}
-                size="md"
-                className="h-full w-full"
-                dimmed={dailySpawn.caught}
-              />
-            </div>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-sm font-bold text-white">
-                  {dailyMember.stageName}
-                </span>
-                <span className="rounded bg-[#f5c542]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#f5c542]">
-                  {dailySpawn.isGoldenFoil ? '🌟 Golden Foil' : 'LIMITED DAILY'}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-purple-200/80 tabular-nums">
-                {dailyDistance !== null
-                  ? `${formatDistance(dailyDistance)} from your current spot`
-                  : 'Home spawn ready'}
-              </p>
-            </div>
-
-            {dailySpawn.caught ? (
-              <span className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300">
-                Done ✓
-              </span>
-            ) : (
-              <button
-                type="button"
-                disabled={
-                  !demoMode &&
-                  (dailyDistance === null || dailyDistance > CATCH_RADIUS_METERS)
-                }
-                onClick={() => {
-                  const bearing = Math.floor(Math.random() * 360);
-                  void handleStartEncounter(dailyMember, {
-                    isDaily: true,
-                    isGoldenFoil: dailySpawn.isGoldenFoil,
-                    targetBearing: bearing,
-                  });
-                }}
-                className="shrink-0 rounded-xl bg-[#f5c542] px-3.5 py-2 text-xs font-extrabold text-[#0d0618] transition hover:brightness-105 active:scale-95 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-purple-300/50"
-              >
-                AR Catch
-              </button>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Visual "Hot / Cold" Thermal Radar */}
-      <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#160b26] p-5">
-        <div className="flex flex-col items-center text-center">
-          <div
-            className={`mb-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${thermal.badgeBg} ${thermal.badgeText}`}
-          >
-            {thermal.label}
-          </div>
-
-          <div className="relative flex h-44 w-44 items-center justify-center">
-            <div
-              className="animate-radar-pulse absolute inset-4 rounded-full border-2"
-              style={{
-                borderColor: thermal.color,
-                animationDuration: thermal.pulseDuration,
-              }}
-            />
-            <div
-              className="animate-radar-pulse absolute inset-4 rounded-full border"
-              style={{
-                borderColor: thermal.color,
-                animationDuration: thermal.pulseDuration,
-                animationDelay: '0.4s',
-              }}
-            />
-
-            <div
-              className="absolute inset-0 rounded-full border bg-[#0d0618]/75 transition-colors duration-500"
-              style={{ borderColor: `${thermal.color}44` }}
-            />
-            <div
-              className="absolute inset-6 rounded-full border"
-              style={{ borderColor: `${thermal.color}33` }}
-            />
-            <div
-              className="absolute inset-12 rounded-full border"
-              style={{ borderColor: `${thermal.color}44` }}
-            />
-
-            <div className="absolute inset-y-2 left-1/2 w-px -translate-x-1/2 bg-white/10" />
-            <div className="absolute inset-x-2 top-1/2 h-px -translate-y-1/2 bg-white/10" />
-
-            <div
-              className="animate-radar-sweep absolute inset-1 rounded-full"
-              style={{
-                background: `conic-gradient(from 0deg, ${thermal.color}66 0deg, ${thermal.color}14 55deg, transparent 90deg, transparent 360deg)`,
-              }}
-            />
-
-            <div
-              className="relative z-10 flex h-20 w-20 flex-col items-center justify-center rounded-full border-2 bg-[#160b26]/95 px-2 shadow-lg transition-colors duration-300"
-              style={{ borderColor: thermal.color }}
-            >
-              <Radio className="mb-0.5 h-4 w-4" style={{ color: thermal.color }} />
-              {nearestUncaught ? (
-                <>
-                  <span className="text-sm font-extrabold tracking-tight text-white tabular-nums">
-                    {nearestUncaught.distanceMeters !== null
-                      ? formatDistance(nearestUncaught.distanceMeters)
-                      : 'Scanning'}
-                  </span>
-                  <span className="max-w-full truncate text-[9px] font-medium text-purple-200/80">
-                    {nearestUncaught.compass
-                      ? `${nearestUncaught.compass} • ${nearestUncaught.member.stageName}`
-                      : nearestUncaught.member.stageName}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="text-xs font-extrabold text-[#f5c542]">All!</span>
-                  <span className="text-[9px] text-purple-200">Complete</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <p className="mt-3 text-xs text-purple-200/80">
-            {nearestUncaught ? (
-              <>
-                Nearest:{' '}
-                <span className="font-semibold text-white">
-                  {nearestUncaught.member.stageName}
-                </span>{' '}
-                • Catch within{' '}
-                <span className="font-semibold text-[#f5c542]">
-                  {CATCH_RADIUS_METERS}m
-                </span>
-              </>
-            ) : (
-              'All characters captured! Check your Photocard Binder.'
-            )}
-          </p>
-        </div>
-      </section>
-
-      {/* Nearby Signals List */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-xs font-bold tracking-wider text-purple-200/80 uppercase">
-            Nearby Signals
-          </h2>
-          <span className="text-[11px] text-purple-300/65">
-            Sorted by distance
-          </span>
-        </div>
-
-        <div className="space-y-2.5">
-          {enrichedMembers.map(
-            ({
-              member,
-              distanceMeters,
-              compass,
-              isCaught,
-              isWithinRange,
-            }) => {
-              const canEncounter = !isCaught && (isWithinRange || demoMode);
-              const showProgressRing =
-                !isCaught && distanceMeters !== null && distanceMeters <= 60;
-
-              return (
-                <div
-                  key={member.id}
-                  className={`rounded-2xl border p-3.5 transition-all ${
-                    isCaught
-                      ? 'border-emerald-500/20 bg-[#160b26]/55'
-                      : canEncounter
-                        ? 'border-[#f5c542]/55 bg-[#1b0e30]'
-                        : 'border-white/10 bg-[#160b26]/90'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-white/15">
-                      <MemberAvatar
-                        member={member}
-                        size="md"
-                        className="h-full w-full"
-                        dimmed={isCaught}
-                      />
-                      {isCaught && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-[#0d0618]/55">
-                          <CheckCircle2 className="h-6 w-6 text-emerald-400" />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="truncate text-sm font-bold text-white">
-                          {member.stageName}
-                        </h3>
-                        <span className="truncate rounded-md bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-purple-200/85">
-                          {member.title}
-                        </span>
-                      </div>
-
-                      <p className="mt-0.5 line-clamp-1 text-xs text-purple-200/65">
-                        {member.clue}
-                      </p>
-
-                      <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] font-medium tabular-nums">
-                        <span className="inline-flex items-center gap-1 text-[#f5c542]">
-                          <Navigation className="h-3 w-3" />
-                          {distanceMeters !== null ? formatDistance(distanceMeters) : '—'}
-                        </span>
-                        {compass && (
-                          <span className="inline-flex items-center gap-1 text-purple-300/80">
-                            <Compass className="h-3 w-3" />
-                            {compass}
-                          </span>
-                        )}
-                        {member.isCustom && (
-                          <span className="rounded bg-[#f5c542]/15 px-1.5 py-0.5 text-[10px] text-[#f5c542]">
-                            Custom
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onEditCharacterMedia(member)}
-                        aria-label={`Edit ${member.stageName} photos and song`}
-                        title="Edit Photos / Song"
-                        className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-purple-200 transition hover:bg-white/15"
+            return (
+              <div className="hud-panel p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-game text-base font-bold text-white">
+                        {canRevealIdentity
+                          ? selectedPin.member.stageName
+                          : selectedPin.isDaily
+                            ? '✨ Daily Mystery Signal'
+                            : '❓ Hidden Mystery Signal'}
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${thermal.badgeClass}`}
                       >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
+                        {thermal.text}
+                      </span>
+                    </div>
 
-                      {showProgressRing && distanceMeters !== null && (
-                        <DistanceProgressRing distanceMeters={distanceMeters} />
-                      )}
-
-                      {isCaught ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-semibold text-emerald-300">
-                            Caught ✓
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleStartEncounter(member, {
-                                isDaily: false,
-                                isGoldenFoil: false,
-                                targetBearing: Math.floor(Math.random() * 360),
-                              })
-                            }
-                            aria-label={`Open AR Camera with ${member.stageName}`}
-                            title="Open AR Camera"
-                            className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#9b51e0]/50 bg-[#9b51e0]/20 text-purple-100 transition hover:bg-[#9b51e0]/40"
-                          >
-                            <Camera className="h-3.5 w-3.5 text-[#f5c542]" />
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={!canEncounter}
-                          onClick={() => {
-                            const bearing =
-                              demoMode ||
-                              userLocation === null ||
-                              (distanceMeters !== null &&
-                                distanceMeters <= CATCH_RADIUS_METERS)
-                                ? Math.floor(Math.random() * 360)
-                                : calculateBearingDegrees(
-                                    userLocation.lat,
-                                    userLocation.lng,
-                                    customCoords[member.id]?.lat ?? member.lat,
-                                    customCoords[member.id]?.lng ?? member.lng
-                                  );
-                            void handleStartEncounter(member, {
-                              isDaily: false,
-                              isGoldenFoil: false,
-                              targetBearing: bearing,
-                            });
-                          }}
-                          className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                            canEncounter
-                              ? 'bg-[#9b51e0] text-white shadow-md hover:brightness-110 active:scale-95'
-                              : 'cursor-not-allowed border border-white/10 bg-white/5 text-purple-300/45'
-                          }`}
-                        >
-                          AR Catch
-                        </button>
+                    <div className="mt-1 flex items-center gap-3 text-xs font-bold tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-[#f5c542]">
+                        <Navigation className="h-3.5 w-3.5" />
+                        {selectedPin.distanceMeters !== null
+                          ? `${formatDistance(selectedPin.distanceMeters)} away`
+                          : 'Distance unknown'}
+                      </span>
+                      {selectedPin.compass && (
+                        <span className="inline-flex items-center gap-1 text-purple-200">
+                          <Compass className="h-3.5 w-3.5" />
+                          {selectedPin.compass}
+                        </span>
                       )}
                     </div>
                   </div>
 
-                  {demoMode && (
-                    <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5">
-                      <span className="text-[11px] text-purple-300/70">
-                        Assign real-world spot:
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!userLocation}
-                        onClick={() => handleSetSpot(member.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#f5c542]/35 bg-[#f5c542]/10 px-2.5 py-1 text-[11px] font-semibold text-[#f5c542] transition hover:bg-[#f5c542]/20 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <MapPin className="h-3 w-3" />
-                        {justSetSpotId === member.id
-                          ? 'Spot Updated!'
-                          : 'Set to My Current Spot'}
-                      </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onEditCharacterMedia(selectedPin.member)}
+                      aria-label="Edit photos or song"
+                      className="btn-game-dark rounded-full p-1.5 text-purple-200"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPinKey(null)}
+                      aria-label="Close clue card"
+                      className="btn-game-dark rounded-full p-1.5 text-purple-200"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <p className="mt-2.5 rounded-xl border border-purple-400/20 bg-black/40 px-3 py-2 text-xs font-semibold italic text-purple-100">
+                  “{selectedPin.member.clue}”
+                </p>
+
+                <div className="mt-3">
+                  {canLaunchAr ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleStartEncounter(selectedPin)}
+                      className="btn-game-gold font-game flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-sm font-bold"
+                    >
+                      <Camera className="h-4 w-4" />
+                      {selectedPin.isCaught
+                        ? 'Open AR Camera Pose'
+                        : 'Launch AR Catch ✨'}
+                    </button>
+                  ) : (
+                    <div className="rounded-2xl border border-white/15 bg-black/35 py-2.5 text-center text-xs font-bold text-purple-200/85">
+                      Walk within {CATCH_RADIUS_METERS}m to reveal & catch!
                     </div>
                   )}
                 </div>
-              );
-            }
-          )}
+              </div>
+            );
+          })()}
         </div>
-      </section>
+      )}
+
+      {/* Slide-Up Clue Dossier Drawer */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-[500] flex items-end justify-center bg-black/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="hud-panel max-h-[82dvh] w-full max-w-[430px] overflow-y-auto rounded-b-none border-b-0 p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-game text-base font-bold tracking-wide text-white uppercase">
+                Clue Dossier & Controls
+              </h2>
+              <button
+                type="button"
+                onClick={onCloseDrawer}
+                className="btn-game-dark rounded-full p-1.5 text-purple-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  playTapPop();
+                  onToggleDemoMode();
+                }}
+                className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+                  demoMode
+                    ? 'btn-game-gold'
+                    : 'btn-game-dark text-purple-200'
+                }`}
+              >
+                {demoMode ? '✓ Couch Mode: ON' : 'Couch Mode: OFF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  playTapPop();
+                  onTogglePing();
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
+                  pingEnabled
+                    ? 'btn-game-purple text-white'
+                    : 'btn-game-dark text-purple-300/70'
+                }`}
+              >
+                {pingEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5 text-[#f5c542]" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
+                Sonar Ping
+              </button>
+
+              {wakeLockSupported && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playTapPop();
+                    onToggleWakeLock();
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
+                    wakeLockEnabled
+                      ? 'btn-game-gold'
+                      : 'btn-game-dark text-purple-200'
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5" />
+                  Wake Lock
+                </button>
+              )}
+
+              {notificationPermission !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playTapPop();
+                    onRequestNotifications();
+                  }}
+                  className="btn-game-dark inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-purple-100"
+                >
+                  {notificationPermission === 'denied' ? (
+                    <BellOff className="h-3.5 w-3.5 text-rose-300" />
+                  ) : (
+                    <Bell className="h-3.5 w-3.5 text-[#f5c542]" />
+                  )}
+                  {notificationPermission === 'granted' ? 'Alerts On' : 'Enable Alerts'}
+                </button>
+              )}
+
+              {gpsStatus === 'active' && userLocation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playTapPop();
+                    onScatterNearby();
+                  }}
+                  className="btn-game-purple inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#f5c542]" />
+                  Respawn Nearby
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2.5 pb-4">
+              {signalItems.map((item, idx) => {
+                const revealName = item.isCaught || item.isWithinRange || demoMode;
+                return (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border-2 border-purple-400/25 bg-[#0d0618]/85 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {item.isCaught ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                          ) : (
+                            <span className="text-xs font-bold text-[#f5c542]">
+                              {item.isDaily ? '✨' : '❓'}
+                            </span>
+                          )}
+                          <span className="font-game truncate text-xs font-bold text-white">
+                            {revealName
+                              ? item.member.stageName
+                              : `Mystery Signal #${idx + 1}`}
+                          </span>
+                          <span className="text-[11px] font-extrabold text-[#f5c542] tabular-nums">
+                            {item.distanceMeters !== null
+                              ? formatDistance(item.distanceMeters)
+                              : '—'}
+                          </span>
+                        </div>
+                        <p className="mt-1 line-clamp-1 text-[11px] font-semibold italic text-purple-200/75">
+                          “{item.member.clue}”
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playTapPop();
+                            onCloseDrawer();
+                            setSelectedPinKey(item.key);
+                            mapRef.current?.setView([item.lat, item.lng], 18, {
+                              animate: true,
+                            });
+                          }}
+                          className="btn-game-dark rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-purple-100"
+                        >
+                          Locate
+                        </button>
+                        {(item.isWithinRange || demoMode || item.isCaught) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onCloseDrawer();
+                              void handleStartEncounter(item);
+                            }}
+                            className="btn-game-purple rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-white"
+                          >
+                            AR
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {demoMode && !item.isDaily && (
+                      <div className="mt-2 flex justify-end border-t border-white/10 pt-2">
+                        <button
+                          type="button"
+                          disabled={!userLocation}
+                          onClick={() => handleSetSpot(item.member.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-[#f5c542] disabled:opacity-40"
+                        >
+                          <MapPin className="h-3 w-3" />
+                          {justSetSpotId === item.member.id
+                            ? 'Spot Updated!'
+                            : 'Set to My Current Spot'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Full-Screen Live Camera AR Catch Screen */}
       {encounterTarget && (
@@ -808,10 +810,11 @@ export function RadarView({
           audioOverride={getMemberAudioPath(encounterTarget.member, mediaOverrides)}
           targetBearing={encounterTarget.targetBearing}
           isGoldenFoil={encounterTarget.isGoldenFoil}
-          onCatchComplete={(memberId) =>
+          hasNextTarget={false}
+          onCatchComplete={(memberId, bonusXp) =>
             encounterTarget.isDaily
-              ? onCatchDailySpawn(memberId)
-              : onCatchMember(memberId)
+              ? onCatchDailySpawn(memberId, bonusXp)
+              : onCatchMember(memberId, bonusXp)
           }
           onClose={() => setEncounterTarget(null)}
         />

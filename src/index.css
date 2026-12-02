@@ -9,10 +9,67 @@
   body {
     background-color: #0d0618;
     color: #f8f5ff;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+    font-family: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: contain;
   }
+}
+
+.font-game {
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+}
+
+/* Tactile 3D Arcade / Mobile-Game Buttons */
+.btn-game-purple {
+  background: linear-gradient(180deg, #b86bff 0%, #8b3dff 100%);
+  border-bottom: 4px solid #3b0764;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.35),
+    0 6px 18px rgba(155, 81, 224, 0.45);
+  transition: transform 100ms ease, border-bottom-width 100ms ease, filter 150ms ease;
+}
+
+.btn-game-purple:active:not(:disabled) {
+  transform: translateY(3px);
+  border-bottom-width: 1px;
+}
+
+.btn-game-gold {
+  background: linear-gradient(180deg, #ffe066 0%, #f59e0b 100%);
+  color: #1a0d2e;
+  border-bottom: 4px solid #78350f;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.55),
+    0 6px 20px rgba(245, 197, 66, 0.45);
+  transition: transform 100ms ease, border-bottom-width 100ms ease;
+}
+
+.btn-game-gold:active:not(:disabled) {
+  transform: translateY(3px);
+  border-bottom-width: 1px;
+}
+
+.btn-game-dark {
+  background: linear-gradient(180deg, #2b164d 0%, #170a2e 100%);
+  border-bottom: 4px solid #090314;
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 100ms ease, border-bottom-width 100ms ease;
+}
+
+.btn-game-dark:active:not(:disabled) {
+  transform: translateY(3px);
+  border-bottom-width: 1px;
+}
+
+/* Game HUD Panels */
+.hud-panel {
+  border-radius: 1.5rem;
+  border: 2px solid rgba(192, 132, 252, 0.45);
+  background: linear-gradient(180deg, rgba(35, 17, 61, 0.96) 0%, rgba(18, 7, 34, 0.98) 100%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.16),
+    0 14px 36px rgba(0, 0, 0, 0.65),
+    0 0 28px rgba(155, 81, 224, 0.25);
 }
 
 @keyframes radarSweep {
@@ -27,36 +84,23 @@
 @keyframes radarPulse {
   0% {
     transform: scale(0.75);
-    opacity: 0.7;
+    opacity: 0.75;
   }
   100% {
-    transform: scale(1.6);
+    transform: scale(1.65);
     opacity: 0;
   }
 }
 
-@keyframes armyBombShake {
-  0%,
+@keyframes vortexSpin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.08);
+  }
   100% {
-    transform: translateX(0) rotate(0deg) scale(1);
-  }
-  15% {
-    transform: translateX(-8px) rotate(-10deg) scale(1.08);
-  }
-  30% {
-    transform: translateX(8px) rotate(10deg) scale(1.12);
-  }
-  45% {
-    transform: translateX(-7px) rotate(-8deg) scale(1.14);
-  }
-  60% {
-    transform: translateX(7px) rotate(8deg) scale(1.12);
-  }
-  75% {
-    transform: translateX(-4px) rotate(-4deg) scale(1.06);
-  }
-  90% {
-    transform: translateX(0) rotate(0deg) scale(1.18);
+    transform: rotate(360deg) scale(1);
   }
 }
 
@@ -72,6 +116,112 @@
   }
 }
 
+@keyframes arBob {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-10px) scale(1.02);
+  }
+}
+
+@keyframes captureFlash {
+  0% {
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes cardRevealFlip {
+  0% {
+    transform: perspective(900px) rotateY(90deg) scale(0.75);
+    opacity: 0;
+  }
+  60% {
+    transform: perspective(900px) rotateY(-10deg) scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(900px) rotateY(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes figure8Hover {
+  0% {
+    transform: translate(0px, 0px) rotate(0deg);
+  }
+  25% {
+    transform: translate(12px, -6px) rotate(1.5deg);
+  }
+  50% {
+    transform: translate(0px, -11px) rotate(0deg);
+  }
+  75% {
+    transform: translate(-12px, -6px) rotate(-1.5deg);
+  }
+  100% {
+    transform: translate(0px, 0px) rotate(0deg);
+  }
+}
+
+@keyframes ballWiggle {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(-18deg) scale(1.08);
+  }
+  75% {
+    transform: rotate(18deg) scale(1.08);
+  }
+}
+
+@keyframes screenShake {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  20% {
+    transform: translate(-6px, 4px);
+  }
+  40% {
+    transform: translate(6px, -4px);
+  }
+  60% {
+    transform: translate(-4px, -3px);
+  }
+  80% {
+    transform: translate(4px, 3px);
+  }
+}
+
+@keyframes xpPopup {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.7);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-8px) scale(1.12);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-42px) scale(0.95);
+  }
+}
+
 .animate-radar-sweep {
   animation: radarSweep 4s linear infinite;
 }
@@ -80,8 +230,32 @@
   animation: radarPulse 2.4s cubic-bezier(0.2, 0.8, 0.4, 1) infinite;
 }
 
-.animate-army-bomb {
-  animation: armyBombShake 0.9s ease-in-out infinite;
+.animate-ar-bob {
+  animation: arBob 2.8s ease-in-out infinite;
+}
+
+.animate-capture-flash {
+  animation: captureFlash 0.55s ease-out forwards;
+}
+
+.animate-card-reveal {
+  animation: cardRevealFlip 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-figure8 {
+  animation: figure8Hover 3.4s ease-in-out infinite;
+}
+
+.animate-ball-wiggle {
+  animation: ballWiggle 0.45s ease-in-out;
+}
+
+.animate-screen-shake {
+  animation: screenShake 0.36s ease-in-out;
+}
+
+.animate-xp-popup {
+  animation: xpPopup 1.3s ease-out forwards;
 }
 
 .holo-border {
@@ -107,65 +281,12 @@
   transform: rotateY(180deg);
 }
 
-@keyframes arBob {
-  0%,
-  100% {
-    transform: translateY(0px) scale(1);
-  }
-  50% {
-    transform: translateY(-10px) scale(1.02);
-  }
+.leaflet-container {
+  background: #0d0618 !important;
+  font-family: inherit;
 }
 
-@keyframes captureFlash {
-  0% {
-    opacity: 0;
-  }
-  25% {
-    opacity: 0.9;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-
-.animate-ar-bob {
-  animation: arBob 2.8s ease-in-out infinite;
-}
-
-.animate-capture-flash {
-  animation: captureFlash 0.55s ease-out forwards;
-}
-
-@keyframes pixelHop {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-6px);
-  }
-}
-
-@keyframes cardRevealFlip {
-  0% {
-    transform: perspective(900px) rotateY(90deg) scale(0.75);
-    opacity: 0;
-  }
-  60% {
-    transform: perspective(900px) rotateY(-10deg) scale(1.04);
-    opacity: 1;
-  }
-  100% {
-    transform: perspective(900px) rotateY(0deg) scale(1);
-    opacity: 1;
-  }
-}
-
-.animate-pixel-hop {
-  animation: pixelHop 0.9s steps(2, end) infinite;
-}
-
-.animate-card-reveal {
-  animation: cardRevealFlip 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+.army-div-icon {
+  background: transparent !important;
+  border: none !important;
 }
