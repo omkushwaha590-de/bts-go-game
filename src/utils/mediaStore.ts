@@ -2,6 +2,8 @@ const DB_NAME = 'army_radar_media_store_v1';
 const STORE_NAME = 'media_items';
 const DB_VERSION = 1;
 
+const memoryCache = new Map<string, string | Blob>();
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -21,7 +23,39 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
+export async function preloadAllMedia(): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          memoryCache.set(String(cursor.key), cursor.value as string | Blob);
+          cursor.continue();
+        } else {
+          db.close();
+          resolve();
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore preload errors in restricted contexts
+  }
+}
+
+export function getCachedMedia<T = string | Blob>(key: string): T | null {
+  return (memoryCache.get(key) as T | undefined) ?? null;
+}
+
 export async function saveMedia(key: string, value: string | Blob): Promise<void> {
+  memoryCache.set(key, value);
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -38,6 +72,11 @@ export async function saveMedia(key: string, value: string | Blob): Promise<void
 }
 
 export async function getMedia<T = string | Blob>(key: string): Promise<T | null> {
+  const cached = memoryCache.get(key);
+  if (cached !== undefined) {
+    return cached as T;
+  }
+
   try {
     const db = await openDb();
     return await new Promise<T | null>((resolve, reject) => {
@@ -45,7 +84,11 @@ export async function getMedia<T = string | Blob>(key: string): Promise<T | null
       const req = tx.objectStore(STORE_NAME).get(key);
       req.onsuccess = () => {
         db.close();
-        resolve((req.result as T | undefined) ?? null);
+        const val = (req.result as T | undefined) ?? null;
+        if (val !== null) {
+          memoryCache.set(key, val as unknown as string | Blob);
+        }
+        resolve(val);
       };
       req.onerror = () => {
         db.close();
@@ -58,6 +101,7 @@ export async function getMedia<T = string | Blob>(key: string): Promise<T | null
 }
 
 export async function deleteMedia(key: string): Promise<void> {
+  memoryCache.delete(key);
   try {
     const db = await openDb();
     await new Promise<void>((resolve) => {

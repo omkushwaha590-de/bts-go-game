@@ -290,3 +290,19 @@
   background: transparent !important;
   border: none !important;
 }
+
+@keyframes armyBombTwinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.35);
+  }
+}
+
+.animate-army-twinkle {
+  animation: armyBombTwinkle 2.6s ease-in-out infinite;
+}

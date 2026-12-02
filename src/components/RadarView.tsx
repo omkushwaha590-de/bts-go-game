@@ -69,6 +69,8 @@ interface RadarViewProps {
   notificationPermission: NotificationPermissionState;
   dailySpawn: DailyMysterySpawn | null;
   drawerOpen: boolean;
+  concertMode: boolean;
+  onEncounterOpenChange?: (open: boolean) => void;
   onCloseDrawer: () => void;
   onToggleDemoMode: () => void;
   onTogglePing: () => void;
@@ -131,6 +133,8 @@ export function RadarView({
   notificationPermission,
   dailySpawn,
   drawerOpen,
+  concertMode,
+  onEncounterOpenChange,
   onCloseDrawer,
   onToggleDemoMode,
   onTogglePing,
@@ -162,6 +166,10 @@ export function RadarView({
     isGoldenFoil: boolean;
     targetBearing: number;
   } | null>(null);
+
+  useEffect(() => {
+    onEncounterOpenChange?.(Boolean(encounterTarget));
+  }, [encounterTarget, onEncounterOpenChange]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -376,18 +384,15 @@ export function RadarView({
       if (item.isCaught) {
         html = `<div style="width:32px;height:32px;border-radius:9999px;background:rgba(16,185,129,0.25);border:2px solid #34d399;display:flex;align-items:center;justify-content:center;color:#6ee7b7;font-size:13px;font-weight:900;box-shadow:0 0 12px rgba(16,185,129,0.45);">✓</div>`;
       } else if (item.isDaily || item.isWithinRange) {
-        html = `<div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;transform:scale(${
-          isSelected ? 1.15 : 1
-        });">
+        html = `<div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;transform:scale(${isSelected ? 1.15 : 1
+          });">
           <span style="position:absolute;inset:0;border-radius:9999px;border:2.5px dashed #f5c542;animation:vortexSpin 5s linear infinite;box-shadow:0 0 18px #f5c542;"></span>
-          <span style="width:30px;height:30px;border-radius:9999px;background:linear-gradient(180deg,#ffe066,#9b51e0);border:2px solid #ffffff;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;color:#1a0d2e;">${
-            item.isDaily ? '✨' : '!'
+          <span style="width:30px;height:30px;border-radius:9999px;background:linear-gradient(180deg,#ffe066,#9b51e0);border:2px solid #ffffff;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;color:#1a0d2e;">${item.isDaily ? '✨' : '!'
           }</span>
         </div>`;
       } else {
-        html = `<div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;transform:scale(${
-          isSelected ? 1.15 : 1
-        });">
+        html = `<div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;transform:scale(${isSelected ? 1.15 : 1
+          });">
           <span style="position:absolute;inset:2px;border-radius:9999px;border:2px dashed #c084fc;animation:vortexSpin 7s linear infinite;opacity:0.8;"></span>
           <span style="width:28px;height:28px;border-radius:9999px;background:radial-gradient(circle,#7c3aed,#1a0d2e);border:2px solid #c084fc;display:flex;align-items:center;justify-content:center;color:#f5c542;font-size:13px;font-weight:900;box-shadow:0 0 14px rgba(155,81,224,0.75);">?</span>
         </div>`;
@@ -467,17 +472,42 @@ export function RadarView({
       {/* Full-Bleed 100% Viewport Dark Treasure Map */}
       <div ref={mapContainerRef} className="h-full w-full" />
 
+      {/* Concert Stadium Mode: ARMY Bomb Ocean Twinkling Stars */}
+      {concertMode && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[350] overflow-hidden bg-gradient-to-b from-[#1a0536]/35 via-transparent to-[#2e1065]/40"
+          aria-hidden="true"
+        >
+          {Array.from({ length: 28 }).map((_, i) => (
+            <span
+              key={i}
+              className="animate-army-twinkle absolute rounded-full"
+              style={{
+                width: `${i % 3 === 0 ? 5 : 3}px`,
+                height: `${i % 3 === 0 ? 5 : 3}px`,
+                left: `${(i * 37 + 11) % 94}%`,
+                top: `${(i * 53 + 14) % 86}%`,
+                backgroundColor:
+                  i % 4 === 0 ? '#f5c542' : i % 2 === 0 ? '#e9d5ff' : '#c084fc',
+                boxShadow:
+                  i % 4 === 0 ? '0 0 10px #f5c542' : '0 0 10px #c084fc',
+                animationDelay: `${(i % 7) * 0.35}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Subtle Floating GPS & Mystery Status Pills below Top Game HUD */}
       <div className="pointer-events-none absolute inset-x-3 top-[78px] z-[400] flex items-center justify-between gap-2">
         <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-purple-400/40 bg-[#140924]/85 px-2.5 py-1 text-[10px] font-extrabold text-purple-100 shadow-lg backdrop-blur-md">
           <span
-            className={`h-2 w-2 rounded-full ${
-              gpsStatus === 'active'
-                ? 'bg-emerald-400'
-                : gpsStatus === 'loading'
-                  ? 'animate-pulse bg-[#f5c542]'
-                  : 'bg-rose-500'
-            }`}
+            className={`h-2 w-2 rounded-full ${gpsStatus === 'active'
+              ? 'bg-emerald-400'
+              : gpsStatus === 'loading'
+                ? 'animate-pulse bg-[#f5c542]'
+                : 'bg-rose-500'
+              }`}
           />
           <span>
             {gpsStatus === 'active' && userLocation
@@ -515,7 +545,11 @@ export function RadarView({
 
       {/* Selected Mystery Signal Treasure Clue Card */}
       {selectedPin && (
-        <div className="absolute inset-x-3 bottom-28 z-[400]">
+        <div
+          className={`absolute inset-x-3 z-[400] ${
+            concertMode ? 'bottom-40' : 'bottom-28'
+          }`}
+        >
           {(() => {
             const canRevealIdentity =
               selectedPin.isCaught || selectedPin.isWithinRange || demoMode;
@@ -635,11 +669,10 @@ export function RadarView({
                   playTapPop();
                   onToggleDemoMode();
                 }}
-                className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
-                  demoMode
-                    ? 'btn-game-gold'
-                    : 'btn-game-dark text-purple-200'
-                }`}
+                className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${demoMode
+                  ? 'btn-game-gold'
+                  : 'btn-game-dark text-purple-200'
+                  }`}
               >
                 {demoMode ? '✓ Couch Mode: ON' : 'Couch Mode: OFF'}
               </button>
@@ -650,11 +683,10 @@ export function RadarView({
                   playTapPop();
                   onTogglePing();
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
-                  pingEnabled
-                    ? 'btn-game-purple text-white'
-                    : 'btn-game-dark text-purple-300/70'
-                }`}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${pingEnabled
+                  ? 'btn-game-purple text-white'
+                  : 'btn-game-dark text-purple-300/70'
+                  }`}
               >
                 {pingEnabled ? (
                   <Volume2 className="h-3.5 w-3.5 text-[#f5c542]" />
@@ -671,11 +703,10 @@ export function RadarView({
                     playTapPop();
                     onToggleWakeLock();
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
-                    wakeLockEnabled
-                      ? 'btn-game-gold'
-                      : 'btn-game-dark text-purple-200'
-                  }`}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${wakeLockEnabled
+                    ? 'btn-game-gold'
+                    : 'btn-game-dark text-purple-200'
+                    }`}
                 >
                   <Sun className="h-3.5 w-3.5" />
                   Wake Lock

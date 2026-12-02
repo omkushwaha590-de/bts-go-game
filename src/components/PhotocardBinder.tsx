@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Award, Lock, Pencil, RotateCcw, Sparkles, Trash2, Trophy } from 'lucide-react';
+import { Award, Lock, MessageCircle, Pencil, RotateCcw, Sparkles, Trash2, Trophy } from 'lucide-react';
 import type { BtsMember, BtsTeam, CaughtMap, MemberId } from '../data/btsData';
 import { playTapPop } from '../utils/audioPlayer';
 import {
@@ -17,6 +17,7 @@ interface PhotocardBinderProps {
   friendshipNote: string;
   onUpdateFriendshipNote: (note: string) => void;
   onEditCharacterMedia: (member: BtsMember) => void;
+  onOpenChat: (memberId: MemberId) => void;
   onDeleteCustomCharacter: (memberId: MemberId) => void;
   onResetProgress: () => void;
 }
@@ -39,6 +40,7 @@ export function PhotocardBinder({
   friendshipNote,
   onUpdateFriendshipNote,
   onEditCharacterMedia,
+  onOpenChat,
   onDeleteCustomCharacter,
   onResetProgress,
 }: PhotocardBinderProps) {
@@ -261,8 +263,8 @@ export function PhotocardBinder({
                   <p className="mt-1 line-clamp-2 text-[11px] font-semibold italic text-purple-200/75">
                     “{member.clue}”
                   </p>
-                  <p className="mt-1.5 text-[10px] font-bold text-purple-400/70">
-                    Follow the map clue
+                  <p className="mt-1.5 text-[10px] font-bold text-purple-300/75">
+                    Catch to unlock DM 🔒
                   </p>
                 </div>
               );
@@ -349,17 +351,39 @@ export function PhotocardBinder({
                         </div>
 
                         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0d0618] via-[#0d0618]/85 to-transparent px-3 pt-8 pb-2.5">
-                          <p className="font-game text-sm font-bold text-white">
-                            {member.stageName}
-                          </p>
-                          <p className="text-[10px] font-extrabold text-[#f5c542]">
-                            {member.title}
-                          </p>
-                          {record && (
-                            <p className="mt-0.5 text-[9px] font-semibold text-purple-200/75">
-                              {formatCatchDate(record.caughtAt)}
-                            </p>
-                          )}
+                          <div className="flex items-end justify-between gap-1">
+                            <div className="min-w-0">
+                              <p className="font-game truncate text-sm font-bold text-white">
+                                {member.stageName}
+                              </p>
+                              <p className="truncate text-[10px] font-extrabold text-[#f5c542]">
+                                {member.title}
+                              </p>
+                              {record && (
+                                <p className="mt-0.5 text-[9px] font-semibold text-purple-200/75">
+                                  {formatCatchDate(record.caughtAt)}
+                                </p>
+                              )}
+                            </div>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenChat(member.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.stopPropagation();
+                                  onOpenChat(member.id);
+                                }
+                              }}
+                              className="btn-game-gold inline-flex shrink-0 items-center gap-1 rounded-xl px-2 py-1 text-[10px] font-extrabold"
+                            >
+                              <MessageCircle className="h-3 w-3" />
+                              Chat
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>

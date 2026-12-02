@@ -46,6 +46,23 @@ type CatchPhase =
   | 'missed'
   | 'caught';
 type FacingMode = 'environment' | 'user';
+type StickerId = 'seven' | 'borahae' | 'whalien' | 'bomb';
+type StampCorner = 'br' | 'bl' | 'tr' | 'tl';
+
+const BTS_STICKERS: Array<{ id: StickerId; label: string; badge: string }> = [
+  { id: 'seven', label: '7', badge: 'Friendship 7' },
+  { id: 'borahae', label: '보라해 💜', badge: 'Borahae' },
+  { id: 'whalien', label: '🐋', badge: 'Whalien 52' },
+  { id: 'bomb', label: '💣✨', badge: 'ARMY Bomb' },
+];
+
+const CORNER_ORDER: StampCorner[] = ['br', 'bl', 'tr', 'tl'];
+const CORNER_LABELS: Record<StampCorner, string> = {
+  br: 'Bottom-Right',
+  bl: 'Bottom-Left',
+  tr: 'Top-Right',
+  tl: 'Top-Left',
+};
 
 interface DeviceOrientationEventWithPermission {
   requestPermission?: () => Promise<'granted' | 'denied'>;
@@ -172,7 +189,16 @@ export function CameraCatchModal({
     color: string;
   } | null>(null);
   const [unlockedTeams, setUnlockedTeams] = useState<BtsTeam[]>([]);
+  const [baseSnapshot, setBaseSnapshot] = useState<{
+    dataUrl: string;
+    vw: number;
+    vh: number;
+    scale: number;
+  } | null>(null);
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
+  const [selectedStickers, setSelectedStickers] = useState<StickerId[]>(['borahae']);
+  const [stampCorner, setStampCorner] = useState<StampCorner>('br');
+  const [vipTicketMode, setVipTicketMode] = useState<boolean>(false);
   const [isCapturing, setIsCapturing] = useState(false);
   const [rewardCardFlipped, setRewardCardFlipped] = useState(false);
 
@@ -639,20 +665,186 @@ export function CameraCatchModal({
       ctx.stroke();
       ctx.restore();
 
+      setBaseSnapshot({
+        dataUrl: canvas.toDataURL('image/png'),
+        vw,
+        vh,
+        scale,
+      });
+    } finally {
+      setIsCapturing(false);
+    }
+  };
+
+  // Live re-composite of stickers, stamp corner, and perforated VIP Soundcheck ticket frame
+  useEffect(() => {
+    if (!baseSnapshot) {
+      setSnapshotDataUrl(null);
+      return;
+    }
+
+    let active = true;
+    const { dataUrl, vw, vh, scale } = baseSnapshot;
+
+    void loadImage(dataUrl).then((baseImg) => {
+      if (!active || !baseImg) return;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vw * scale);
+      canvas.height = Math.round(vh * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.scale(scale, scale);
+      ctx.drawImage(baseImg, 0, 0, vw, vh);
+
+      // 1. Perforated VIP SOUNDCHECK Concert Ticket Frame
+      if (vipTicketMode) {
+        const pad = 12;
+        const tw = vw - pad * 2;
+        const th = vh - pad * 2;
+
+        ctx.save();
+        ctx.strokeStyle = '#f5c542';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 6]);
+        drawRoundedRect(ctx, pad, pad, tw, th, 20);
+        ctx.stroke();
+        ctx.restore();
+
+        // Top ticket header banner
+        ctx.save();
+        drawRoundedRect(ctx, pad + 10, pad + 10, tw - 20, 42, 12);
+        ctx.fillStyle = 'rgba(22, 11, 38, 0.9)';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#f5c542';
+        ctx.stroke();
+
+        ctx.fillStyle = '#f5c542';
+        ctx.font = '800 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          `🎟️ VIP SOUNDCHECK • ${member.stageName.toUpperCase()}`,
+          vw / 2,
+          pad + 31
+        );
+        ctx.restore();
+
+        // Semicircular ticket notches on left & right edges
+        ctx.save();
+        ctx.fillStyle = '#0d0618';
+        for (const ny of [vh * 0.28, vh * 0.72]) {
+          ctx.beginPath();
+          ctx.arc(pad, ny, 12, -Math.PI / 2, Math.PI / 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(vw - pad, ny, 12, Math.PI / 2, (Math.PI * 3) / 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // Perforated ticket stub divider + serial at bottom
+        const stubY = vh - pad - 54;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(245, 197, 66, 0.65)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(pad + 14, stubY);
+        ctx.lineTo(vw - pad - 14, stubY);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(13, 6, 24, 0.85)';
+        drawRoundedRect(ctx, pad + 16, stubY + 8, tw - 32, 34, 10);
+        ctx.fill();
+        ctx.fillStyle = '#e9d5ff';
+        ctx.font = '700 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          `ARMY-VIP • ${formatSouvenirDate()} • ||| || ||| ||||`,
+          vw / 2,
+          stubY + 25
+        );
+        ctx.restore();
+      }
+
+      // 2. BTS Stickers
+      const stickerPositions: Record<StickerId, { x: number; y: number }> = {
+        seven: { x: 26, y: vipTicketMode ? 84 : 34 },
+        borahae: { x: vw - 110, y: vipTicketMode ? 84 : 34 },
+        whalien: { x: 26, y: vh - (vipTicketMode ? 120 : 96) },
+        bomb: { x: vw - 86, y: vh * 0.56 },
+      };
+
+      selectedStickers.forEach((id) => {
+        const sticker = BTS_STICKERS.find((s) => s.id === id);
+        if (!sticker) return;
+        const pos = stickerPositions[id];
+
+        ctx.save();
+        if (id === 'seven') {
+          drawRoundedRect(ctx, pos.x, pos.y, 44, 44, 12);
+          ctx.fillStyle = 'rgba(155, 81, 224, 0.9)';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#f5c542';
+          ctx.stroke();
+          ctx.fillStyle = '#f5c542';
+          ctx.font = '900 24px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('7', pos.x + 22, pos.y + 23);
+        } else if (id === 'borahae') {
+          drawRoundedRect(ctx, pos.x, pos.y, 90, 34, 17);
+          ctx.fillStyle = 'rgba(22, 11, 38, 0.88)';
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#c084fc';
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '800 12px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('보라해 💜', pos.x + 45, pos.y + 17);
+        } else {
+          ctx.font = '32px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(sticker.label, pos.x, pos.y);
+        }
+        ctx.restore();
+      });
+
+      // 3. Souvenir Stamp at Selected Corner
       const stampText = `ARMY RADAR • ${member.stageName.toUpperCase()} • ${formatSouvenirDate()} 💜`;
       ctx.save();
       ctx.font = '700 10px sans-serif';
       const measured = ctx.measureText(stampText).width;
       const stampW = Math.min(vw - 32, measured + 24);
-      const stampH = 34;
-      const stampX = vw - stampW - 16;
-      const stampY = vh - stampH - 20;
+      const stampH = 32;
+      const marginX = vipTicketMode ? 22 : 16;
+      const marginTop = vipTicketMode ? 68 : 20;
+      const marginBottom = vipTicketMode ? 72 : 20;
+
+      const stampX =
+        stampCorner === 'br' || stampCorner === 'tr'
+          ? vw - stampW - marginX
+          : marginX;
+      const stampY =
+        stampCorner === 'br' || stampCorner === 'bl'
+          ? vh - stampH - marginBottom
+          : marginTop;
 
       drawRoundedRect(ctx, stampX, stampY, stampW, stampH, 12);
-      ctx.fillStyle = 'rgba(13, 6, 24, 0.84)';
+      ctx.fillStyle = 'rgba(13, 6, 24, 0.86)';
       ctx.fill();
       ctx.lineWidth = 1.5;
-      ctx.strokeStyle = 'rgba(155, 81, 224, 0.75)';
+      ctx.strokeStyle = 'rgba(155, 81, 224, 0.8)';
       ctx.stroke();
 
       ctx.fillStyle = '#f5c542';
@@ -661,11 +853,15 @@ export function CameraCatchModal({
       ctx.fillText(stampText, stampX + stampW / 2, stampY + stampH / 2);
       ctx.restore();
 
-      setSnapshotDataUrl(canvas.toDataURL('image/png'));
-    } finally {
-      setIsCapturing(false);
-    }
-  };
+      if (active) {
+        setSnapshotDataUrl(canvas.toDataURL('image/png'));
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [baseSnapshot, selectedStickers, stampCorner, vipTicketMode, member.stageName]);
 
   const handleSaveSnapshotToPhone = async () => {
     if (!snapshotDataUrl) return;
@@ -1192,15 +1388,20 @@ export function CameraCatchModal({
         </div>
       )}
 
-      {/* AR Souvenir Photo Preview Sheet */}
+      {/* AR Souvenir Photo & VIP Ticket Customizer Sheet */}
       {snapshotDataUrl && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 p-4 backdrop-blur-md sm:items-center">
-          <div className="hud-panel w-full max-w-sm p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h4 className="font-game text-sm font-bold text-white">AR Souvenir Photo</h4>
+          <div className="hud-panel max-h-[92dvh] w-full max-w-sm overflow-y-auto p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <h4 className="font-game text-sm font-bold text-white">
+                AR Souvenir & VIP Ticket
+              </h4>
               <button
                 type="button"
-                onClick={() => setSnapshotDataUrl(null)}
+                onClick={() => {
+                  setBaseSnapshot(null);
+                  setSnapshotDataUrl(null);
+                }}
                 className="rounded-full bg-white/10 p-1.5 text-purple-200 hover:bg-white/20"
               >
                 <X className="h-4 w-4" />
@@ -1211,14 +1412,76 @@ export function CameraCatchModal({
               <img
                 src={snapshotDataUrl}
                 alt={`AR Souvenir with ${member.stageName}`}
-                className="max-h-[55dvh] w-full object-contain"
+                className="max-h-[45dvh] w-full object-contain"
               />
             </div>
 
-            <div className="mt-4 flex gap-2.5">
+            {/* BTS Stickers + Stamp Corner + VIP Soundcheck Ticket Frame Controls */}
+            <div className="mt-3 space-y-2.5">
+              <div>
+                <p className="mb-1.5 text-[10px] font-extrabold tracking-wider text-[#f5c542] uppercase">
+                  BTS Stickers
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {BTS_STICKERS.map((s) => {
+                    const active = selectedStickers.includes(s.id);
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedStickers((prev) =>
+                            prev.includes(s.id)
+                              ? prev.filter((item) => item !== s.id)
+                              : [...prev, s.id]
+                          )
+                        }
+                        className={`rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
+                          active
+                            ? 'btn-game-purple text-white'
+                            : 'btn-game-dark text-purple-200/80'
+                        }`}
+                      >
+                        {s.label} {s.badge}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx =
+                      (CORNER_ORDER.indexOf(stampCorner) + 1) % CORNER_ORDER.length;
+                    setStampCorner(CORNER_ORDER[nextIdx]);
+                  }}
+                  className="btn-game-dark flex-1 rounded-xl px-2.5 py-2 text-[11px] font-bold text-purple-100"
+                >
+                  Stamp: {CORNER_LABELS[stampCorner]}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVipTicketMode((prev) => !prev)}
+                  className={`flex-1 rounded-xl px-2.5 py-2 text-[11px] font-extrabold ${
+                    vipTicketMode
+                      ? 'btn-game-gold'
+                      : 'btn-game-dark text-purple-100'
+                  }`}
+                >
+                  🎟️ VIP Ticket: {vipTicketMode ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3.5 flex gap-2.5">
               <button
                 type="button"
-                onClick={() => setSnapshotDataUrl(null)}
+                onClick={() => {
+                  setBaseSnapshot(null);
+                  setSnapshotDataUrl(null);
+                }}
                 className="btn-game-dark flex-1 rounded-xl py-2.5 text-xs font-bold text-purple-100"
               >
                 Close
